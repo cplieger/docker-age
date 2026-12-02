@@ -19,9 +19,12 @@ func FuzzDecryptFile(f *testing.F) {
 	id, _ := age.GenerateHybridIdentity()
 	validArmored, _ := encryptArmored([]byte("KEY=val\n"), id.Recipient())
 	validBinary, _ := encryptBinary([]byte("KEY=val\n"), id.Recipient())
+	x := newX25519Identity(f)
+	validClassic, _ := encryptArmored([]byte("KEY=val\n"), x.Recipient())
 
 	f.Add(validArmored)
 	f.Add(validBinary)
+	f.Add(validClassic)
 	f.Add([]byte(""))
 	f.Add([]byte("PLAIN=value\n"))
 	f.Add([]byte(armoredHeader + "\ncorrupt\n"))
@@ -46,7 +49,7 @@ func FuzzDecryptFile(f *testing.F) {
 		isAge := bytes.HasPrefix(data, []byte(armoredHeader)) ||
 			bytes.HasPrefix(data, []byte(ageHeader))
 
-		status := decryptFile(t.Context(), rootDir, srcRel, []age.Identity{id})
+		status := decryptFile(t.Context(), rootDir, srcRel, []age.Identity{id, x})
 
 		switch status {
 		case fileSkipped, fileDecrypted, fileFailed:

@@ -15,6 +15,7 @@ func FuzzLoadIdentity(f *testing.F) {
 	id, _ := age.GenerateHybridIdentity()
 	f.Add([]byte(id.String() + "\n"))
 	f.Add([]byte("# comment\n" + id.String() + "\n"))
+	f.Add([]byte(newX25519Identity(f).String() + "\n"))
 	f.Add([]byte(""))
 	f.Add([]byte("not a valid age key\n"))
 	f.Add([]byte("AGE-SECRET-KEY-1INVALID\n"))

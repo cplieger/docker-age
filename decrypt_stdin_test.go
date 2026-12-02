@@ -134,14 +134,20 @@ func FuzzDecryptStream(f *testing.F) {
 	if err != nil {
 		f.Fatalf("encrypt binary: %v", err)
 	}
+	x := newX25519Identity(f)
+	classic, err := encryptArmored([]byte("KEY=val\n"), x.Recipient())
+	if err != nil {
+		f.Fatalf("encrypt classic: %v", err)
+	}
 	f.Add(armored)
 	f.Add(binary)
+	f.Add(classic)
 	f.Add([]byte{})
 	f.Add([]byte("PLAIN=value\n"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var out bytes.Buffer
-		code := decryptStream(t.Context(), bytes.NewReader(data), &out, []age.Identity{id})
+		code := decryptStream(t.Context(), bytes.NewReader(data), &out, []age.Identity{id, x})
 		if code != 0 && code != 1 {
 			t.Fatalf("decryptStream code = %d, want 0 or 1", code)
 		}

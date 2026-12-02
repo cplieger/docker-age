@@ -677,7 +677,9 @@ func TestDecryptAll_sweeps_orphan_tmp_files(t *testing.T) {
 // both identities are passed (the multi-identity key-rotation path). The
 // negative control (only id1) confirms the file genuinely requires id2.
 func TestDecryptAll_decrypts_file_encrypted_to_second_identity(t *testing.T) {
-	id1 := newIdentity(t)
+	// A classic X25519 key listed before a newer hybrid one, as a rotation
+	// from an older age-keygen leaves the key file.
+	id1 := newX25519Identity(t)
 	id2 := newIdentity(t)
 	tmpDir := t.TempDir()
 
