@@ -12,7 +12,7 @@ import (
 // FuzzLoadIdentity feeds arbitrary bytes as key file content to loadIdentity
 // and asserts no panic.
 func FuzzLoadIdentity(f *testing.F) {
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	f.Add([]byte(id.String() + "\n"))
 	f.Add([]byte("# comment\n" + id.String() + "\n"))
 	f.Add([]byte(""))

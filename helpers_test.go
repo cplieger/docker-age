@@ -49,12 +49,24 @@ func encryptBinary(data []byte, recipient age.Recipient) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// newIdentity generates a fresh X25519 identity for testing.
-func newIdentity(t *testing.T) *age.X25519Identity {
+// newIdentity generates a fresh hybrid (post-quantum) identity, the kind
+// age recommends for new keys.
+func newIdentity(t testing.TB) *age.HybridIdentity {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatalf("generate identity: %v", err)
+	}
+	return id
+}
+
+// newX25519Identity generates a classic X25519 identity, for the tests that
+// prove keys made before post-quantum identities keep working.
+func newX25519Identity(t testing.TB) *age.X25519Identity {
+	t.Helper()
+	id, err := age.GenerateX25519Identity() //nolint:staticcheck // SA1019: existing X25519 keys must keep decrypting
+	if err != nil {
+		t.Fatalf("generate X25519 identity: %v", err)
 	}
 	return id
 }

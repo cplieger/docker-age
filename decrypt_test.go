@@ -639,3 +639,35 @@ func TestOpenRegularReadOnly_rejects_source_with_multiple_links(t *testing.T) {
 	}
 	assertSourcePreserved(t, outsidePath, []byte("ciphertext"))
 }
+
+// A file encrypted to a classic X25519 key, the kind made before
+// post-quantum identities, still decrypts.
+func TestDecryptFile_x25519_identity_still_decrypts(t *testing.T) {
+	identity := newX25519Identity(t)
+	tmpDir := t.TempDir()
+
+	original := []byte("X25519_SECRET=value789\n")
+	encrypted, err := encryptArmored(original, identity.Recipient())
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "x25519.env"+encSuffix), encrypted, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rootDir, err := os.OpenRoot(tmpDir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer func() { _ = rootDir.Close() }()
+
+	if !decryptFileBool(rootDir, "x25519.env"+encSuffix, identity) {
+		t.Fatal("decryptFile(X25519 encrypted) = false, want true")
+	}
+	data, err := os.ReadFile(filepath.Join(tmpDir, "x25519.env"))
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	if string(data) != string(original) {
+		t.Errorf("decrypted = %q, want %q", data, original)
+	}
+}

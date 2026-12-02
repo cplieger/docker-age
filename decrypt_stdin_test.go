@@ -122,7 +122,7 @@ func TestDecryptStream_encrypted_input_cap_is_inclusive(t *testing.T) {
 // return code is always 0 or 1, non-age input is always rejected with an
 // empty output, and a failure never writes anything to out.
 func FuzzDecryptStream(f *testing.F) {
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		f.Fatalf("generate identity: %v", err)
 	}

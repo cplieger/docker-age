@@ -16,7 +16,7 @@ import (
 // never reports success or creates output, a success creates exactly the
 // sibling, and no temp debris survives.
 func FuzzDecryptFile(f *testing.F) {
-	id, _ := age.GenerateX25519Identity()
+	id, _ := age.GenerateHybridIdentity()
 	validArmored, _ := encryptArmored([]byte("KEY=val\n"), id.Recipient())
 	validBinary, _ := encryptBinary([]byte("KEY=val\n"), id.Recipient())
 
