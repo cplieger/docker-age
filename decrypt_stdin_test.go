@@ -122,10 +122,7 @@ func TestDecryptStream_encrypted_input_cap_is_inclusive(t *testing.T) {
 // return code is always 0 or 1, non-age input is always rejected with an
 // empty output, and a failure never writes anything to out.
 func FuzzDecryptStream(f *testing.F) {
-	id, err := age.GenerateHybridIdentity()
-	if err != nil {
-		f.Fatalf("generate identity: %v", err)
-	}
+	x, id := fixtureIdentities(f)
 	armored, err := encryptArmored([]byte("KEY=val\n"), id.Recipient())
 	if err != nil {
 		f.Fatalf("encrypt armored: %v", err)
@@ -134,7 +131,6 @@ func FuzzDecryptStream(f *testing.F) {
 	if err != nil {
 		f.Fatalf("encrypt binary: %v", err)
 	}
-	x := newX25519Identity(f)
 	classic, err := encryptArmored([]byte("KEY=val\n"), x.Recipient())
 	if err != nil {
 		f.Fatalf("encrypt classic: %v", err)
@@ -150,6 +146,9 @@ func FuzzDecryptStream(f *testing.F) {
 		code := decryptStream(t.Context(), bytes.NewReader(data), &out, []age.Identity{id, x})
 		if code != 0 && code != 1 {
 			t.Fatalf("decryptStream code = %d, want 0 or 1", code)
+		}
+		if isValidSeed(data, armored, binary, classic) && (code != 0 || out.String() != "KEY=val\n") {
+			t.Errorf("valid seed: code %d, output %q, want 0 with KEY=val", code, out.String())
 		}
 		isAge := bytes.HasPrefix(data, []byte(armoredHeader)) ||
 			bytes.HasPrefix(data, []byte(ageHeader))

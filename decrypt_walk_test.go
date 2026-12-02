@@ -674,42 +674,61 @@ func TestDecryptAll_sweeps_orphan_tmp_files(t *testing.T) {
 }
 
 // A source encrypted to the SECOND identity in the key file must decrypt when
-// both identities are passed (the multi-identity key-rotation path). The
-// negative control (only id1) confirms the file genuinely requires id2.
+// the file holds both (the key-rotation path), for two classic keys and for a
+// classic key listed before a hybrid one. The keys come back through
+// loadIdentities, and the negative control (the first key alone) confirms the
+// file genuinely requires the second.
 func TestDecryptAll_decrypts_file_encrypted_to_second_identity(t *testing.T) {
-	// A classic X25519 key listed before a newer hybrid one, as a rotation
-	// from an older age-keygen leaves the key file.
-	id1 := newX25519Identity(t)
-	id2 := newIdentity(t)
-	tmpDir := t.TempDir()
+	type keyPair struct {
+		first, second interface {
+			age.Identity
+			String() string
+		}
+		recipient age.Recipient
+	}
+	x1, x2, h := newX25519Identity(t), newX25519Identity(t), newIdentity(t)
+	for name, pair := range map[string]keyPair{
+		"two X25519 keys":         {first: x1, second: x2, recipient: x2.Recipient()},
+		"X25519 then hybrid keys": {first: x1, second: h, recipient: h.Recipient()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmpDir, keyDir := t.TempDir(), t.TempDir()
+			keyPath := filepath.Join(keyDir, "keys.txt")
+			if err := os.WriteFile(keyPath, []byte(pair.first.String()+"\n"+pair.second.String()+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := loadIdentities(keyPath)
+			if err != nil || len(loaded) != 2 {
+				t.Fatalf("loadIdentities = %d identities, %v; want 2", len(loaded), err)
+			}
 
-	original := []byte("ROTATED_KEY=rotated_value\n")
-	_, out := writeEncSource(t, tmpDir, "rotated.env", original, id2.Recipient())
+			original := []byte("ROTATED_KEY=rotated_value\n")
+			_, out := writeEncSource(t, tmpDir, "rotated.env", original, pair.recipient)
 
-	// Sanity/negative control: id1 alone cannot decrypt an id2-encrypted file.
-	onlyID1, err := decryptAll(t.Context(), tmpDir, []age.Identity{id1}, nil)
-	if err != nil {
-		t.Fatalf("decryptAll(id1 only): %v", err)
-	}
-	if onlyID1.Decrypted != 0 || onlyID1.Failed != 1 {
-		t.Fatalf("id1 only: Decrypted=%d Failed=%d, want 0 and 1", onlyID1.Decrypted, onlyID1.Failed)
-	}
-	assertNoOutput(t, out)
+			onlyFirst, err := decryptAll(t.Context(), tmpDir, loaded[:1], nil)
+			if err != nil {
+				t.Fatalf("decryptAll(first only): %v", err)
+			}
+			if onlyFirst.Decrypted != 0 || onlyFirst.Failed != 1 {
+				t.Fatalf("first only: Decrypted=%d Failed=%d, want 0 and 1", onlyFirst.Decrypted, onlyFirst.Failed)
+			}
+			assertNoOutput(t, out)
 
-	// The source is intact ciphertext; decrypt with both keys.
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{id1, id2}, nil)
-	if err != nil {
-		t.Fatalf("decryptAll(id1, id2): %v", err)
-	}
-	if result.Decrypted != 1 {
-		t.Fatalf("Decrypted = %d, want 1 (file encrypted to 2nd identity)", result.Decrypted)
-	}
-	got, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if !bytes.Equal(got, original) {
-		t.Errorf("decrypted content = %q, want %q", got, original)
+			result, err := decryptAll(t.Context(), tmpDir, loaded, nil)
+			if err != nil {
+				t.Fatalf("decryptAll(both): %v", err)
+			}
+			if result.Decrypted != 1 {
+				t.Fatalf("Decrypted = %d, want 1 (file encrypted to the second identity)", result.Decrypted)
+			}
+			got, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if !bytes.Equal(got, original) {
+				t.Errorf("decrypted content = %q, want %q", got, original)
+			}
+		})
 	}
 }
 
