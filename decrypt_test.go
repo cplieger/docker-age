@@ -639,3 +639,84 @@ func TestOpenRegularReadOnly_rejects_source_with_multiple_links(t *testing.T) {
 	}
 	assertSourcePreserved(t, outsidePath, []byte("ciphertext"))
 }
+
+// A file encrypted to a classic X25519 key, the kind made before
+// post-quantum identities, still decrypts.
+func TestDecryptFile_x25519_identity_still_decrypts(t *testing.T) {
+	identity := newX25519Identity(t)
+	tmpDir := t.TempDir()
+
+	original := []byte("X25519_SECRET=value789\n")
+	encrypted, err := encryptArmored(original, identity.Recipient())
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "x25519.env"+encSuffix), encrypted, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rootDir, err := os.OpenRoot(tmpDir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer func() { _ = rootDir.Close() }()
+
+	if !decryptFileBool(rootDir, "x25519.env"+encSuffix, identity) {
+		t.Fatal("decryptFile(X25519 encrypted) = false, want true")
+	}
+	data, err := os.ReadFile(filepath.Join(tmpDir, "x25519.env"))
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	if string(data) != string(original) {
+		t.Errorf("decrypted = %q, want %q", data, original)
+	}
+}
+
+// testdata/legacy-x25519.env.age was written by age v1.3.2 to fixtureX25519Key,
+// in the binary format, before post-quantum keys were the default. A key file
+// holding that key must keep decrypting it through both the file and the
+// stdin paths, so an upgrade of age can never strand files encrypted earlier.
+func TestDecrypt_ciphertext_from_age_v1_3_2(t *testing.T) {
+	const want = "LEGACY_SECRET=made-with-age-v1.3.2\n"
+	fixture, err := os.ReadFile(filepath.Join("testdata", "legacy-x25519.env.age"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "keys.txt")
+	if err := os.WriteFile(keyPath, []byte(fixtureX25519Key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identities, err := loadIdentities(keyPath)
+	if err != nil {
+		t.Fatalf("loadIdentities: %v", err)
+	}
+
+	t.Run("file", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(tmpDir, "legacy.env"+encSuffix), fixture, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rootDir, err := os.OpenRoot(tmpDir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = rootDir.Close() }()
+
+		if status := decryptFile(t.Context(), rootDir, "legacy.env"+encSuffix, identities); status != fileDecrypted {
+			t.Fatalf("decryptFile = %d, want fileDecrypted", status)
+		}
+		got, err := os.ReadFile(filepath.Join(tmpDir, "legacy.env"))
+		if err != nil || string(got) != want {
+			t.Errorf("output = %q (%v), want %q", got, err, want)
+		}
+	})
+	t.Run("stdin", func(t *testing.T) {
+		var out bytes.Buffer
+		if code := decryptStream(t.Context(), bytes.NewReader(fixture), &out, identities); code != 0 {
+			t.Fatalf("decryptStream = %d, want 0", code)
+		}
+		if out.String() != want {
+			t.Errorf("output = %q, want %q", out.String(), want)
+		}
+	})
+}
