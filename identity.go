@@ -14,14 +14,14 @@ import (
 func loadIdentities(path string) ([]age.Identity, error) {
 	f, err := os.Open(path) // #nosec G304 -- IDENTITY_PATH is operator configuration.
 	if err != nil {
-		return nil, fmt.Errorf("open key file: %w", err)
+		return nil, fmt.Errorf("open IDENTITY_PATH key file: %w", pathCause(err))
 	}
 	defer func() { _ = f.Close() }()
 
 	const maxKeyFileSize = 1 << 20
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("stat key file: %w", err)
+		return nil, fmt.Errorf("stat IDENTITY_PATH key file: %w", pathCause(err))
 	}
 	if info.Size() > maxKeyFileSize {
 		return nil, fmt.Errorf("key file too large: %d bytes (max %d)", info.Size(), maxKeyFileSize)
@@ -29,7 +29,7 @@ func loadIdentities(path string) ([]age.Identity, error) {
 
 	data, err := io.ReadAll(io.LimitReader(f, maxKeyFileSize))
 	if err != nil {
-		return nil, fmt.Errorf("read key file: %w", err)
+		return nil, fmt.Errorf("read IDENTITY_PATH key file: %w", pathCause(err))
 	}
 	if !hasContentLine(data) {
 		return nil, errors.New("key file holds no age identity " +

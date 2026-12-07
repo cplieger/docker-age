@@ -201,7 +201,7 @@ func TestProperty_ResilientWalk(t *testing.T) {
 		// Non-.enc files are ignored entirely.
 		_ = os.WriteFile(filepath.Join(tmpDir, "readme.txt"), []byte("ignored"), 0o644)
 
-		result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, nil)
+		result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, nil)
 		if err != nil {
 			rt.Fatalf("decryptAll error: %v", err)
 		}
@@ -254,7 +254,7 @@ func TestProperty_OversizedDecryptedContent(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, nil)
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, nil)
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestProperty_PlaintextOutput_is_noop(t *testing.T) {
 			rt.Fatalf("write: %v", err)
 		}
 
-		result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, []string{".env"})
+		result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, []string{".env"})
 		if err != nil {
 			rt.Fatalf("decryptAll: %v", err)
 		}

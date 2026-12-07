@@ -226,9 +226,9 @@ func TestParseConfig_extRejectsEncSuffix(t *testing.T) {
 		args     []string
 		wantPart string
 	}{
-		{"env.enc space form", []string{"age", "decrypt", "--ext", ".env.enc"}, "--ext .env"},
-		{"env.enc equals form", []string{"age", "decrypt", "--ext=.env.enc"}, "--ext .env"},
-		{"missing dot still normalized then rejected", []string{"age", "decrypt", "--ext", "env.enc"}, "--ext .env"},
+		{"env.enc space form", []string{"age", "decrypt", "--ext", ".env.enc"}, "output name"},
+		{"env.enc equals form", []string{"age", "decrypt", "--ext=.env.enc"}, "output name"},
+		{"missing dot still normalized then rejected", []string{"age", "decrypt", "--ext", "env.enc"}, "output name"},
 		{"bare .enc rejected as redundant", []string{"age", "decrypt", "--ext", ".enc"}, "redundant"},
 	}
 	for _, tc := range tests {

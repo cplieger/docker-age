@@ -36,7 +36,7 @@ func TestDecryptSingleFile_writes_sibling(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	status := decryptSingleFile(t.Context(), srcPath, []age.Identity{identity})
+	status := decryptSingleFile(t.Context(), srcPath, targetPosition(0), []age.Identity{identity})
 	if status != fileDecrypted {
 		t.Fatalf("decryptSingleFile = %v, want fileDecrypted", status)
 	}
@@ -61,7 +61,7 @@ func TestDecryptSingleFile_plaintext_enc_fails(t *testing.T) {
 	}
 
 	identity := newIdentity(t)
-	status := decryptSingleFile(t.Context(), srcPath, []age.Identity{identity})
+	status := decryptSingleFile(t.Context(), srcPath, targetPosition(0), []age.Identity{identity})
 	if status != fileFailed {
 		t.Errorf("decryptSingleFile(plaintext .enc) = %v, want fileFailed", status)
 	}
@@ -79,7 +79,7 @@ func TestDecryptSingleFile_parent_not_a_directory_returns_failed(t *testing.T) {
 	}
 	bogus := filepath.Join(notDir, "child.env"+encSuffix)
 
-	got := decryptSingleFile(t.Context(), bogus, []age.Identity{identity})
+	got := decryptSingleFile(t.Context(), bogus, targetPosition(0), []age.Identity{identity})
 	if got != fileFailed {
 		t.Errorf("decryptSingleFile(parent not a directory) = %d, want %d (fileFailed)", got, fileFailed)
 	}
@@ -582,7 +582,7 @@ func TestDecryptRoot_symlinked_directory_reports_nonregular_target(t *testing.T)
 		t.Fatalf("symlink: %v", err)
 	}
 
-	_, err := decryptRoot(t.Context(), link, []age.Identity{identity}, []string{".env"})
+	_, err := decryptRoot(t.Context(), link, targetPosition(0), []age.Identity{identity}, []string{".env"})
 	if err == nil {
 		t.Fatal("decryptRoot(symlinked directory) = nil error, want nonregular-target failure")
 	}

@@ -54,7 +54,7 @@ func parseConfig() (config, error) {
 			// config_test.go) instead of mislabeling `health` as unknown.
 			mode = modeHealth
 		default:
-			return config{}, fmt.Errorf("unknown subcommand %q (expected: health, decrypt)", os.Args[1])
+			return config{}, errors.New("unknown subcommand at argument 1 (expected: health, decrypt)")
 		}
 	}
 
@@ -104,12 +104,12 @@ func parseDecryptArgs(args []string) (extensions, targets []string, err error) {
 				return nil, nil, errors.New("--ext requires a value (e.g. --ext .env)")
 			}
 			i++
-			if extensions, err = appendNormalizedExt(extensions, args[i]); err != nil {
+			if extensions, err = appendNormalizedExt(extensions, args[i], i+2); err != nil {
 				return nil, nil, err
 			}
 		case strings.HasPrefix(arg, "--ext="):
 			_, raw, _ := strings.Cut(arg, "=")
-			if extensions, err = appendNormalizedExt(extensions, raw); err != nil {
+			if extensions, err = appendNormalizedExt(extensions, raw, i+2); err != nil {
 				return nil, nil, err
 			}
 		case arg == "--":
@@ -117,7 +117,7 @@ func parseDecryptArgs(args []string) (extensions, targets []string, err error) {
 			targets = append(targets, args[i+1:]...)
 			return extensions, targets, nil
 		case strings.HasPrefix(arg, "-") && arg != "-":
-			return nil, nil, fmt.Errorf("unknown flag %q", arg)
+			return nil, nil, fmt.Errorf("unknown flag at argument %d", i+2)
 		default:
 			targets = append(targets, arg)
 		}
@@ -127,11 +127,12 @@ func parseDecryptArgs(args []string) (extensions, targets []string, err error) {
 
 // appendNormalizedExt validates raw via normalizeExt and appends the result to
 // extensions, returning the extended slice. It collapses the validate-then-
-// append step shared by the "--ext value" and "--ext=value" flag forms.
-func appendNormalizedExt(extensions []string, raw string) ([]string, error) {
+// append step shared by the "--ext value" and "--ext=value" flag forms. A
+// rejection names raw's argument position (pos, as in os.Args), never raw.
+func appendNormalizedExt(extensions []string, raw string, pos int) ([]string, error) {
 	ext, err := normalizeExt(raw)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("argument %d: %w", pos, err)
 	}
 	return append(extensions, ext), nil
 }
@@ -142,18 +143,18 @@ func normalizeExt(raw string) (string, error) {
 		return "", errors.New("--ext requires a non-empty value (e.g. --ext .env)")
 	}
 	if strings.ContainsAny(raw, `/\\`) {
-		return "", fmt.Errorf("--ext must be a filename suffix, not a path: %q", raw)
+		return "", errors.New("--ext must be a filename suffix, not a path")
 	}
 	if strings.TrimSpace(raw) != raw {
-		return "", fmt.Errorf("--ext must not contain leading or trailing whitespace: %q", raw)
+		return "", errors.New("--ext must not contain leading or trailing whitespace")
 	}
 	if !strings.HasPrefix(raw, ".") {
 		raw = "." + raw
 	}
 	if trimmed, found := strings.CutSuffix(raw, encSuffix); found {
 		if trimmed != "" {
-			return "", fmt.Errorf("--ext filters the decrypted output name, not the %s source (use --ext %s to select %s%s sources)",
-				encSuffix, trimmed, trimmed, encSuffix)
+			return "", fmt.Errorf("--ext filters the decrypted output name, not the %s source (drop %s from the value)",
+				encSuffix, encSuffix)
 		}
 		return "", fmt.Errorf("--ext %s is redundant: every source already carries the %s suffix (omit --ext to decrypt all sources)",
 			encSuffix, encSuffix)

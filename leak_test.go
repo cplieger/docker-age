@@ -1,0 +1,187 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"filippo.io/age"
+	"github.com/cplieger/go/slogx/capture"
+)
+
+// leakCanary stands in for a credential an operator pasted into the wrong
+// setting. A rejected setting is named by its name and position, never its
+// value, so the canary must not reach an error or a log line.
+const leakCanary = "pasted-credential-canary"
+
+// captureLogText swaps in a text logger at debug level and returns the buffer
+// that holds every rendered record, attributes included.
+func captureLogText(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	capture.SwapDefault(t, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	return &buf
+}
+
+func assertNamesSettingNotCanary(t *testing.T, where, got string, wantParts ...string) {
+	t.Helper()
+	if strings.Contains(got, leakCanary) {
+		t.Errorf("%s holds the rejected value %q:\n%s", where, leakCanary, got)
+	}
+	for _, want := range wantParts {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s does not name %q:\n%s", where, want, got)
+		}
+	}
+}
+
+func TestSetupLogging_invalid_level_names_setting_not_value(t *testing.T) {
+	t.Setenv("LOG_LEVEL", leakCanary)
+	capture.SwapDefault(t, slog.Default())
+
+	var buf bytes.Buffer
+	setupLogging(&buf)
+
+	assertNamesSettingNotCanary(t, "log", buf.String(), "LOG_LEVEL")
+}
+
+func TestRun_unloadable_identity_path_names_setting_not_value(t *testing.T) {
+	dir := t.TempDir()
+	keyDir := filepath.Join(dir, leakCanary+"-dir")
+	if err := os.Mkdir(keyDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for name, keyFile := range map[string]string{
+		"missing":   filepath.Join(dir, leakCanary),
+		"directory": keyDir,
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogText(t)
+			if code := run(&config{Mode: modeDecrypt, KeyFile: keyFile}); code != 1 {
+				t.Errorf("run(IDENTITY_PATH %s) = %d, want 1", name, code)
+			}
+			assertNamesSettingNotCanary(t, "log", logs.String(), "IDENTITY_PATH")
+		})
+	}
+}
+
+func TestRunDecrypt_rejected_target_names_position_not_value(t *testing.T) {
+	identity := newIdentity(t)
+	dir := t.TempDir()
+	emptyDir := filepath.Join(dir, "empty")
+	treeDir := filepath.Join(dir, leakCanary+"-tree")
+	plainFile := filepath.Join(dir, leakCanary+".txt")
+	link := filepath.Join(dir, leakCanary+"-link")
+	for _, d := range []string{emptyDir, treeDir} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+	}
+	if err := os.WriteFile(plainFile, []byte("K=v\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := os.Symlink(emptyDir, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	missing := filepath.Join(dir, leakCanary)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	tests := []struct {
+		name string
+		ctx  context.Context
+		cfg  config
+		want string
+	}{
+		{"missing target", t.Context(), config{Targets: []string{missing}}, "target 1"},
+		{"missing second target", t.Context(), config{Targets: []string{emptyDir, missing}, Extensions: []string{".env"}}, "target 2"},
+		{"missing REPO_ROOT", t.Context(), config{RepoRoot: missing, Extensions: []string{".env"}}, "REPO_ROOT"},
+		{"symlink target", t.Context(), config{Targets: []string{link}}, "target 1"},
+		{"non-.enc file target", t.Context(), config{Targets: []string{plainFile}}, "target 1"},
+		{"canceled tree walk", canceled, config{Targets: []string{treeDir}}, "target 1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLogText(t)
+			if code := runDecrypt(tc.ctx, &tc.cfg, []age.Identity{identity}); code != 1 {
+				t.Errorf("runDecrypt = %d, want 1", code)
+			}
+			assertNamesSettingNotCanary(t, "log", logs.String(), tc.want)
+		})
+	}
+}
+
+func TestDecryptAll_unopenable_root_names_setting_not_value(t *testing.T) {
+	identity := newIdentity(t)
+	logs := captureLogText(t)
+
+	_, err := decryptAll(t.Context(), filepath.Join(t.TempDir(), leakCanary), repoRootName, []age.Identity{identity}, nil)
+	if err == nil {
+		t.Fatal("decryptAll(missing root) = nil error, want an open failure")
+	}
+	assertNamesSettingNotCanary(t, "error", err.Error())
+	assertNamesSettingNotCanary(t, "log", logs.String(), "cannot open repo root", "REPO_ROOT")
+}
+
+func TestVisit_unreadable_root_names_setting_not_value(t *testing.T) {
+	root := filepath.Join(t.TempDir(), leakCanary)
+	logs := captureLogText(t)
+	w := &treeWalk{ctx: t.Context(), root: root, name: repoRootName}
+
+	walkErr := &fs.PathError{Op: "open", Path: root, Err: syscall.EACCES}
+	if got := w.visit(root, nil, walkErr); got != filepath.SkipAll {
+		t.Fatalf("visit(unreadable root) = %v, want SkipAll", got)
+	}
+	if w.rootWalkErr == nil {
+		t.Fatal("visit(unreadable root) left rootWalkErr nil")
+	}
+	assertNamesSettingNotCanary(t, "error", w.rootWalkErr.Error(), "permission denied")
+	assertNamesSettingNotCanary(t, "log", logs.String(), "repo root unreadable", "REPO_ROOT")
+}
+
+func TestDecryptSingleFile_unopenable_parent_names_target_not_value(t *testing.T) {
+	identity := newIdentity(t)
+	parent := filepath.Join(t.TempDir(), leakCanary)
+	if err := os.WriteFile(parent, []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	logs := captureLogText(t)
+
+	if got := decryptSingleFile(t.Context(), filepath.Join(parent, "a.env.enc"), targetPosition(0), []age.Identity{identity}); got != fileFailed {
+		t.Errorf("decryptSingleFile(parent not a directory) = %d, want %d (fileFailed)", got, fileFailed)
+	}
+	assertNamesSettingNotCanary(t, "log", logs.String(), "target 1")
+}
+
+func TestParseConfig_rejected_argument_names_position_not_value(t *testing.T) {
+	t.Setenv("IDENTITY_PATH", "/tmp/fake.key")
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"unknown subcommand", []string{"age", leakCanary}, []string{"subcommand", "argument 1"}},
+		{"unknown flag", []string{"age", "decrypt", "--" + leakCanary}, []string{"unknown flag", "argument 2"}},
+		{"path-like --ext", []string{"age", "decrypt", "/repo", "--ext", "pasted/" + leakCanary}, []string{"--ext", "argument 4", "not a path"}},
+		{"whitespace --ext=", []string{"age", "decrypt", "--ext=" + leakCanary + " "}, []string{"--ext", "argument 2", "whitespace"}},
+		{"--ext naming the .enc source", []string{"age", "decrypt", "--ext", leakCanary + ".enc"}, []string{"--ext", "argument 3", "output name"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			os.Args = tc.args
+			_, err := parseConfig()
+			if err == nil {
+				t.Fatalf("parseConfig(%v) = nil error, want a rejection", tc.args)
+			}
+			assertNamesSettingNotCanary(t, "error", err.Error(), tc.want...)
+		})
+	}
+}

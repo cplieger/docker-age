@@ -91,14 +91,14 @@ func ageReader(format ageFormat, data []byte) io.Reader {
 // outputRelFor rejects names that could overwrite or reclassify ciphertext.
 func outputRelFor(rel string) (string, error) {
 	if !strings.HasSuffix(rel, encSuffix) {
-		return "", fmt.Errorf("source %q does not end in %s", rel, encSuffix)
+		return "", fmt.Errorf("source does not end in %s", encSuffix)
 	}
 	if filepath.Base(rel) == encSuffix {
-		return "", fmt.Errorf("source %q has no output name (bare %s)", rel, encSuffix)
+		return "", fmt.Errorf("source has no output name (bare %s)", encSuffix)
 	}
 	out := strings.TrimSuffix(rel, encSuffix)
 	if strings.HasSuffix(out, encSuffix) {
-		return "", fmt.Errorf("source %q strips to %q, which still ends in %s (rename the source)", rel, out, encSuffix)
+		return "", fmt.Errorf("source name still ends in %s after %s is stripped (rename the source)", encSuffix, encSuffix)
 	}
 	return out, nil
 }
@@ -628,6 +628,7 @@ type treeWalk struct {
 	rootWalkErr    error
 	rootDir        *os.Root
 	root           string
+	name           targetName
 	identities     []age.Identity
 	extensions     []string
 	result         decryptResult
@@ -682,8 +683,8 @@ func (w *treeWalk) visit(path string, d fs.DirEntry, walkErr error) error {
 		return filepath.SkipAll
 	}
 	if walkErr != nil {
-		if recordWalkError(&w.result, w.root, path, walkErr) {
-			w.rootWalkErr = fmt.Errorf("walk root %s: %w", w.root, walkErr)
+		if recordWalkError(&w.result, w.root, path, w.name, walkErr) {
+			w.rootWalkErr = fmt.Errorf("walk %s: %w", w.name, pathCause(walkErr))
 			return filepath.SkipAll
 		}
 		return nil
@@ -742,17 +743,19 @@ func (w *treeWalk) checkStray(rel string) {
 	w.result.Skipped++
 }
 
-func decryptAll(ctx context.Context, root string, identities []age.Identity, extensions []string) (decryptResult, error) {
+func decryptAll(ctx context.Context, root string, name targetName, identities []age.Identity, extensions []string) (decryptResult, error) {
 	rootDir, err := os.OpenRoot(root)
 	if err != nil {
-		slog.Error("cannot open repo root", "root", root, "error", err)
-		return decryptResult{}, fmt.Errorf("open root: %w", err)
+		cause := pathCause(err)
+		slog.Error("cannot open repo root", "target", name, "error", cause)
+		return decryptResult{}, fmt.Errorf("open %s: %w", name, cause)
 	}
 	defer func() { _ = rootDir.Close() }()
 
 	w := &treeWalk{
 		ctx:            ctx,
 		root:           root,
+		name:           name,
 		rootDir:        rootDir,
 		identities:     identities,
 		extensions:     extensions,
@@ -764,7 +767,7 @@ func decryptAll(ctx context.Context, root string, identities []age.Identity, ext
 		return w.result, w.rootWalkErr
 	}
 	if w.canceled {
-		slog.Error("decryption canceled before completing the tree", "root", root, "error", ctx.Err())
+		slog.Error("decryption canceled before completing the tree", "target", name, "error", ctx.Err())
 		return w.result, fmt.Errorf("decryption canceled: %w", ctx.Err())
 	}
 	slog.Debug("orphan tmp sweep complete", "removed", w.orphansRemoved)
@@ -776,9 +779,9 @@ func decryptAll(ctx context.Context, root string, identities []age.Identity, ext
 // (e.g. a stale mount), so it returns true to abort the pass. Any deeper
 // per-entry error is logged, counted in WalkErrors, and tolerated (returns
 // false) so a single unreadable subdir does not abort the rest of the walk.
-func recordWalkError(result *decryptResult, root, path string, walkErr error) bool {
+func recordWalkError(result *decryptResult, root, path string, name targetName, walkErr error) bool {
 	if path == root {
-		slog.Error("repo root unreadable", "root", root, "error", walkErr)
+		slog.Error("repo root unreadable", "target", name, "error", pathCause(walkErr))
 		return true
 	}
 	slog.Warn("walk error", "path", path, "error", walkErr)
