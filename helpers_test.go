@@ -126,7 +126,7 @@ func assertNoOutput(t *testing.T, out string) {
 // decryptAllCount adapts decryptAll to a (count, err) return for tests that
 // only care about the successful-decrypt count.
 func decryptAllCount(root string, identity age.Identity) (int, error) {
-	res, err := decryptAll(context.Background(), root, []age.Identity{identity}, nil)
+	res, err := decryptAll(context.Background(), root, repoRootName, []age.Identity{identity}, nil)
 	return res.Decrypted, err
 }
 

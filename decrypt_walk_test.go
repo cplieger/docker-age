@@ -46,7 +46,7 @@ func TestDecryptAll_bare_mode_ignores_non_enc_files(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, nil)
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, nil)
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestDecryptAllSymlinkOutsideRoot(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	result, err := decryptAll(t.Context(), repoDir, []age.Identity{identity}, nil)
+	result, err := decryptAll(t.Context(), repoDir, repoRootName, []age.Identity{identity}, nil)
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestDecryptAll_output_symlink_is_replaced_not_followed(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	result, err := decryptAll(t.Context(), repoDir, []age.Identity{identity}, nil)
+	result, err := decryptAll(t.Context(), repoDir, repoRootName, []age.Identity{identity}, nil)
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestDecryptAll_candidate_suffix_edge_cases(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(tmpDir, "enc"), []byte(ageHeader+"\nfake"), 0o644)
 	_ = os.WriteFile(filepath.Join(tmpDir, "xenc"), []byte(ageHeader+"\nfake"), 0o644)
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, nil)
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, nil)
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestDecryptAll_ext_filters_on_output_name(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, []string{".env"})
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, []string{".env"})
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -245,7 +245,7 @@ func TestDecryptAll_stray_ciphertext_fails_pass(t *testing.T) {
 	// A healthy source alongside it still decrypts.
 	_, out := writeEncSource(t, tmpDir, "app.env", []byte("OK=1\n"), identity.Recipient())
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, []string{".env"})
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, []string{".env"})
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestDecryptAll_plaintext_outputs_count_skipped(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(tmpDir, "app2.env"), []byte("KEY2=val2\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(tmpDir, ".env"), []byte("ROOT_KEY=root\n"), 0o644)
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, []string{".env"})
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, []string{".env"})
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -304,7 +304,7 @@ func TestDecryptAll_unreadable_ext_match_fails_closed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(p, 0o644) })
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, []string{".env"})
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, []string{".env"})
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -352,7 +352,7 @@ func TestDecryptAllWrongKey(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{decryptID}, nil)
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{decryptID}, nil)
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -369,8 +369,8 @@ func TestDecryptAll_rejects_nonexistent_root(t *testing.T) {
 	if err == nil {
 		t.Fatal("decryptAll with non-existent root should return error")
 	}
-	if !strings.Contains(err.Error(), "open root") {
-		t.Errorf("decryptAll error = %q, want 'open root' prefix", err.Error())
+	if !strings.Contains(err.Error(), "open REPO_ROOT") {
+		t.Errorf("decryptAll error = %q, want 'open REPO_ROOT' prefix", err.Error())
 	}
 }
 
@@ -387,7 +387,7 @@ func TestDecryptAll_fails_oversized_encrypted_source(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, nil)
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, nil)
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -437,7 +437,7 @@ func TestDecryptAll_source_at_the_encrypted_size_cap_reaches_the_decrypt(t *test
 		t.Fatalf("write: %v", err)
 	}
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, nil)
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, nil)
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -467,7 +467,7 @@ func TestDecryptAll_directory_named_like_a_ciphertext_source_fails_closed(t *tes
 	original := []byte("GOOD=value\n")
 	_, out := writeEncSource(t, dir, "app.env", original, identity.Recipient())
 
-	result, err := decryptAll(t.Context(), dir, []age.Identity{identity}, nil)
+	result, err := decryptAll(t.Context(), dir, repoRootName, []age.Identity{identity}, nil)
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -538,7 +538,7 @@ func TestDecryptAll_respects_context_cancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result, err := decryptAll(ctx, tmpDir, []age.Identity{identity}, nil)
+	result, err := decryptAll(ctx, tmpDir, repoRootName, []age.Identity{identity}, nil)
 	// A canceled context must be reported as an error so runDecrypt exits
 	// non-zero — a pass that did not finish must never look like success.
 	if err == nil {
@@ -563,7 +563,7 @@ func TestDecryptAll_counts_failed_and_skipped_under_ext(t *testing.T) {
 	// A plaintext .env (a generated output from an earlier pass) — Skipped.
 	_ = os.WriteFile(filepath.Join(tmpDir, "plain.env"), []byte("PLAIN=val\n"), 0o644)
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{decryptID}, []string{".env"})
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{decryptID}, []string{".env"})
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -622,7 +622,7 @@ func TestDecryptAll_counts_walk_errors(t *testing.T) {
 	_ = os.Chmod(noReadDir, 0o000)
 	t.Cleanup(func() { _ = os.Chmod(noReadDir, 0o755) })
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, nil)
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, nil)
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -657,7 +657,7 @@ func TestDecryptAll_sweeps_orphan_tmp_files(t *testing.T) {
 	original := []byte("NORMAL_KEY=value\n")
 	writeEncSource(t, tmpDir, "normal.env", original, identity.Recipient())
 
-	result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, nil)
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, nil)
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -705,7 +705,7 @@ func TestDecryptAll_decrypts_file_encrypted_to_second_identity(t *testing.T) {
 			original := []byte("ROTATED_KEY=rotated_value\n")
 			_, out := writeEncSource(t, tmpDir, "rotated.env", original, pair.recipient)
 
-			onlyFirst, err := decryptAll(t.Context(), tmpDir, loaded[:1], nil)
+			onlyFirst, err := decryptAll(t.Context(), tmpDir, repoRootName, loaded[:1], nil)
 			if err != nil {
 				t.Fatalf("decryptAll(first only): %v", err)
 			}
@@ -714,7 +714,7 @@ func TestDecryptAll_decrypts_file_encrypted_to_second_identity(t *testing.T) {
 			}
 			assertNoOutput(t, out)
 
-			result, err := decryptAll(t.Context(), tmpDir, loaded, nil)
+			result, err := decryptAll(t.Context(), tmpDir, repoRootName, loaded, nil)
 			if err != nil {
 				t.Fatalf("decryptAll(both): %v", err)
 			}
@@ -747,7 +747,7 @@ func TestDecryptAll_rerun_is_stable(t *testing.T) {
 	}
 
 	for pass := 1; pass <= 2; pass++ {
-		result, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, []string{".env"})
+		result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, []string{".env"})
 		if err != nil {
 			t.Fatalf("pass %d: %v", pass, err)
 		}
@@ -789,7 +789,7 @@ func TestDecryptAll_logs_one_orphan_removed(t *testing.T) {
 	var buf strings.Builder
 	capture.SwapDefault(t, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
-	if _, err := decryptAll(t.Context(), tmpDir, []age.Identity{identity}, nil); err != nil {
+	if _, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, nil); err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
 
@@ -813,7 +813,7 @@ func TestDecryptAll_invalid_enc_names_fail_before_ext_filter(t *testing.T) {
 		}
 	}
 
-	result, err := decryptAll(t.Context(), dir, []age.Identity{identity}, []string{".env"})
+	result, err := decryptAll(t.Context(), dir, repoRootName, []age.Identity{identity}, []string{".env"})
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -843,7 +843,7 @@ func TestDecryptAll_matching_symlinks_fail_closed(t *testing.T) {
 		t.Fatalf("symlink output: %v", err)
 	}
 
-	result, err := decryptAll(t.Context(), dir, []age.Identity{identity}, []string{".env"})
+	result, err := decryptAll(t.Context(), dir, repoRootName, []age.Identity{identity}, []string{".env"})
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -866,7 +866,7 @@ func TestDecryptAll_stale_ciphertext_output_with_valid_source_succeeds(t *testin
 		t.Fatalf("write stale output: %v", err)
 	}
 
-	result, err := decryptAll(t.Context(), dir, []age.Identity{identity}, []string{".env"})
+	result, err := decryptAll(t.Context(), dir, repoRootName, []age.Identity{identity}, []string{".env"})
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
@@ -909,7 +909,7 @@ func TestDecryptAll_source_with_multiple_links_outside_root_fails_closed(t *test
 		t.Skipf("hardlink unavailable: %v", err)
 	}
 
-	result, err := decryptAll(t.Context(), rootPath, []age.Identity{identity}, []string{".env"})
+	result, err := decryptAll(t.Context(), rootPath, repoRootName, []age.Identity{identity}, []string{".env"})
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}

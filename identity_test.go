@@ -44,8 +44,8 @@ func TestLoadIdentityErrors(t *testing.T) {
 	})
 	t.Run("directory", func(t *testing.T) {
 		_, err := loadIdentities(tmpDir)
-		if err == nil || !strings.Contains(err.Error(), "read key file") {
-			t.Errorf("loadIdentities(dir) error = %v, want a read key file error", err)
+		if err == nil || !strings.Contains(err.Error(), "read IDENTITY_PATH key file") {
+			t.Errorf("loadIdentities(dir) error = %v, want a read IDENTITY_PATH key file error", err)
 		}
 	})
 	t.Run("oversized file", func(t *testing.T) {

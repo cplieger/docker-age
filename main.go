@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -24,12 +27,7 @@ func main() {
 		return
 	}
 
-	rawLevel := envx.String("LOG_LEVEL")
-	lvl, ok := slogx.ParseLevel(rawLevel, slog.LevelInfo)
-	slogx.Setup(slogx.Options{Level: lvl})
-	if !ok {
-		slog.Warn("invalid LOG_LEVEL, using default", "value", rawLevel, "default", "info")
-	}
+	setupLogging(os.Stderr)
 
 	cfg, err := parseConfig()
 	if err != nil {
@@ -39,6 +37,16 @@ func main() {
 
 	slog.SetDefault(slog.Default().With("mode", cfg.Mode))
 	os.Exit(run(&cfg))
+}
+
+// setupLogging installs the default logger on out at LOG_LEVEL.
+func setupLogging(out io.Writer) {
+	rawLevel := envx.String("LOG_LEVEL")
+	lvl, ok := slogx.ParseLevel(rawLevel, slog.LevelInfo)
+	slogx.Setup(slogx.Options{Level: lvl, Output: out})
+	if !ok {
+		slog.Warn("invalid LOG_LEVEL, using default", "default", "info")
+	}
 }
 
 // run is extracted from main so `defer stop()` runs — a deferred call in main
@@ -99,8 +107,12 @@ func runDecrypt(ctx context.Context, cfg *config, identities []age.Identity) int
 	}
 
 	var totalResult decryptResult
-	for _, root := range roots {
-		result, err := decryptRoot(ctx, root, identities, cfg.Extensions)
+	for i, root := range roots {
+		name := repoRootName
+		if len(cfg.Targets) != 0 {
+			name = targetPosition(i)
+		}
+		result, err := decryptRoot(ctx, root, name, identities, cfg.Extensions)
 		if err != nil {
 			return 1
 		}
@@ -131,27 +143,51 @@ func runDecrypt(ctx context.Context, cfg *config, identities []age.Identity) int
 	return 0
 }
 
+// targetName names a decrypt target in logs and errors by its setting or
+// argument position. A target's path is never logged before it is accepted:
+// an operator who pastes a credential there would see it in the log.
+type targetName string
+
+const repoRootName targetName = "REPO_ROOT"
+
+// targetPosition names the i-th (0-based) positional target as "target i+1".
+func targetPosition(i int) targetName {
+	return targetName(fmt.Sprintf("target %d", i+1))
+}
+
+// pathCause returns the fixed cause of an *fs.PathError, dropping the path it
+// carries; any other error becomes errIOFailure, since its text is unknown.
+func pathCause(err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		return pathErr.Err
+	}
+	return errIOFailure
+}
+
+var errIOFailure = errors.New("I/O failure")
+
 // decryptRoot processes one decrypt target: a directory is walked by
 // decryptAll, a file must be a regular .enc ciphertext source (a malformed or
 // nonregular target is fatal), and --ext applies the same post-strip
 // output-name filter a tree walk uses.
-func decryptRoot(ctx context.Context, root string, identities []age.Identity, extensions []string) (decryptResult, error) {
+func decryptRoot(ctx context.Context, root string, name targetName, identities []age.Identity, extensions []string) (decryptResult, error) {
 	info, err := os.Lstat(root)
 	if err != nil {
-		slog.Error("target not accessible", "path", root, "error", err)
-		return decryptResult{}, err
+		cause := pathCause(err)
+		slog.Error("target not accessible", "target", name, "error", cause)
+		return decryptResult{}, fmt.Errorf("%s: %w", name, cause)
 	}
 	if info.IsDir() {
-		return decryptAll(ctx, root, identities, extensions)
+		return decryptAll(ctx, root, name, identities, extensions)
 	}
 	if !info.Mode().IsRegular() {
 		targetErr := fmt.Errorf("target must be a directory or a regular %s ciphertext source (mode %s)", encSuffix, info.Mode())
-		slog.Error("invalid target", "path", root, "mode", info.Mode(), "error", targetErr)
+		slog.Error("invalid target", "target", name, "mode", info.Mode(), "error", targetErr)
 		return decryptResult{}, targetErr
 	}
 	out, err := outputRelFor(root)
 	if err != nil {
-		slog.Error("invalid file target", "path", root, "error", err)
+		slog.Error("invalid file target", "target", name, "error", err)
 		return decryptResult{}, err
 	}
 	if !matchesAnyExt(filepath.Base(out), extensions) {
@@ -159,7 +195,7 @@ func decryptRoot(ctx context.Context, root string, identities []age.Identity, ex
 	}
 
 	var result decryptResult
-	switch decryptSingleFile(ctx, root, identities) {
+	switch decryptSingleFile(ctx, root, name, identities) {
 	case fileDecrypted:
 		result.Decrypted++
 	case fileFailed:
@@ -173,11 +209,11 @@ func decryptRoot(ctx context.Context, root string, identities []age.Identity, ex
 }
 
 // decryptSingleFile decrypts one explicitly-named .enc source to its sibling.
-func decryptSingleFile(ctx context.Context, path string, identities []age.Identity) fileStatus {
+func decryptSingleFile(ctx context.Context, path string, name targetName, identities []age.Identity) fileStatus {
 	dir := filepath.Dir(path)
 	rootDir, err := os.OpenRoot(dir)
 	if err != nil {
-		slog.Error("cannot open parent dir", "path", path, "error", err)
+		slog.Error("cannot open parent dir", "target", name, "error", pathCause(err))
 		return fileFailed
 	}
 	defer func() { _ = rootDir.Close() }()
