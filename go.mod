@@ -14,6 +14,6 @@ require (
 	filippo.io/hpke v0.4.0 // indirect
 	github.com/cplieger/go/masked v1.1.0-dev.1 // indirect
 	github.com/cplieger/go/pathinside v1.2.0-dev.3 // indirect
-	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 )
