@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/cplieger/go/envx/v2"
+	"github.com/cplieger/go/envx/v3"
 )
 
 type config struct {
