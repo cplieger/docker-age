@@ -16,12 +16,23 @@ import (
 // never reports success or creates output, a success creates exactly the
 // sibling, and no temp debris survives.
 func FuzzDecryptFile(f *testing.F) {
-	id, _ := age.GenerateX25519Identity()
-	validArmored, _ := encryptArmored([]byte("KEY=val\n"), id.Recipient())
-	validBinary, _ := encryptBinary([]byte("KEY=val\n"), id.Recipient())
+	x, id := fixtureIdentities(f)
+	validArmored, err := encryptArmored([]byte("KEY=val\n"), id.Recipient())
+	if err != nil {
+		f.Fatalf("encrypt armored: %v", err)
+	}
+	validBinary, err := encryptBinary([]byte("KEY=val\n"), id.Recipient())
+	if err != nil {
+		f.Fatalf("encrypt binary: %v", err)
+	}
+	validClassic, err := encryptArmored([]byte("KEY=val\n"), x.Recipient())
+	if err != nil {
+		f.Fatalf("encrypt classic: %v", err)
+	}
 
 	f.Add(validArmored)
 	f.Add(validBinary)
+	f.Add(validClassic)
 	f.Add([]byte(""))
 	f.Add([]byte("PLAIN=value\n"))
 	f.Add([]byte(armoredHeader + "\ncorrupt\n"))
@@ -46,12 +57,17 @@ func FuzzDecryptFile(f *testing.F) {
 		isAge := bytes.HasPrefix(data, []byte(armoredHeader)) ||
 			bytes.HasPrefix(data, []byte(ageHeader))
 
-		status := decryptFile(t.Context(), rootDir, srcRel, []age.Identity{id})
+		status := decryptFile(t.Context(), rootDir, srcRel, []age.Identity{id, x})
 
 		switch status {
 		case fileSkipped, fileDecrypted, fileFailed:
 		default:
 			t.Fatalf("decryptFile returned undefined status %d for input %q", status, data)
+		}
+		if isValidSeed(data, validArmored, validBinary, validClassic) {
+			if got, err := os.ReadFile(outPath); status != fileDecrypted || err != nil || string(got) != "KEY=val\n" {
+				t.Errorf("valid seed: status %d, output %q (%v), want fileDecrypted with KEY=val", status, got, err)
+			}
 		}
 
 		// The ciphertext source is never modified, whatever the input or

@@ -30,7 +30,7 @@ func drawEnvContent(rt *rapid.T, maxPairs int) []byte {
 // sibling output, and the source survives byte-for-byte.
 func TestProperty_ArmoredRoundTrip(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
-		identity, err := age.GenerateX25519Identity()
+		identity, err := age.GenerateHybridIdentity()
 		if err != nil {
 			rt.Fatalf("generate identity: %v", err)
 		}
@@ -80,7 +80,7 @@ func TestProperty_ArmoredRoundTrip(t *testing.T) {
 // preserved.
 func TestProperty_BinaryRoundTrip(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
-		identity, err := age.GenerateX25519Identity()
+		identity, err := age.GenerateHybridIdentity()
 		if err != nil {
 			rt.Fatalf("generate identity: %v", err)
 		}
@@ -132,7 +132,7 @@ func TestProperty_BinaryRoundTrip(t *testing.T) {
 // producing any output sibling.
 func TestProperty_ResilientWalk(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
-		identity, err := age.GenerateX25519Identity()
+		identity, err := age.GenerateHybridIdentity()
 		if err != nil {
 			rt.Fatalf("generate identity: %v", err)
 		}
