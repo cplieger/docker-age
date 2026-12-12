@@ -15,7 +15,7 @@ import (
 // files, the 1 MB size guard, comment-line tolerance, and error paths.
 
 func TestLoadIdentityValid(t *testing.T) {
-	identity := newIdentity(t)
+	identity := newX25519Identity(t)
 	tmpDir := t.TempDir()
 	keyPath := filepath.Join(tmpDir, "key.txt")
 	_ = os.WriteFile(keyPath, []byte(identity.String()+"\n"), 0o600)
@@ -86,7 +86,7 @@ func TestLoadIdentity_key_at_exact_size_limit(t *testing.T) {
 }
 
 func TestLoadIdentity_key_with_comment_lines(t *testing.T) {
-	identity := newIdentity(t)
+	identity := newX25519Identity(t)
 	tmpDir := t.TempDir()
 
 	content := fmt.Sprintf("# created: 2024-01-01T00:00:00Z\n# public key: %s\n%s\n",
@@ -111,7 +111,7 @@ func TestLoadIdentity_key_with_comment_lines(t *testing.T) {
 // loadIdentities returns all identities in a multi-identity key file, all
 // forwarded to age.Decrypt (key-rotation support).
 func TestLoadIdentity_multiple_identities_returns_all(t *testing.T) {
-	id1 := newIdentity(t)
+	id1 := newX25519Identity(t)
 	id2 := newIdentity(t)
 	tmpDir := t.TempDir()
 
@@ -130,9 +130,9 @@ func TestLoadIdentity_multiple_identities_returns_all(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *age.X25519Identity, got %T", loaded[0])
 	}
-	id2X, ok := loaded[1].(*age.X25519Identity)
+	id2X, ok := loaded[1].(*age.HybridIdentity)
 	if !ok {
-		t.Fatalf("expected *age.X25519Identity, got %T", loaded[1])
+		t.Fatalf("expected *age.HybridIdentity, got %T", loaded[1])
 	}
 	if id1X.Recipient().String() != id1.Recipient().String() {
 		t.Errorf("loadIdentities(multi)[0] = %q, want %q (first)",

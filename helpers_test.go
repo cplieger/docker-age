@@ -49,12 +49,24 @@ func encryptBinary(data []byte, recipient age.Recipient) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// newIdentity generates a fresh X25519 identity for testing.
-func newIdentity(t *testing.T) *age.X25519Identity {
+// newIdentity generates a fresh hybrid (post-quantum) identity, the kind
+// age recommends for new keys.
+func newIdentity(t testing.TB) *age.HybridIdentity {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatalf("generate identity: %v", err)
+	}
+	return id
+}
+
+// newX25519Identity generates a classic X25519 identity, for the tests that
+// prove keys made before post-quantum identities keep working.
+func newX25519Identity(t testing.TB) *age.X25519Identity {
+	t.Helper()
+	id, err := age.GenerateX25519Identity() //nolint:staticcheck // SA1019: existing X25519 keys must keep decrypting
+	if err != nil {
+		t.Fatalf("generate X25519 identity: %v", err)
 	}
 	return id
 }
@@ -122,4 +134,39 @@ func decryptAllCount(root string, identity age.Identity) (int, error) {
 // care whether the decrypt succeeded.
 func decryptFileBool(rootDir *os.Root, rel string, identity age.Identity) bool {
 	return decryptFile(context.Background(), rootDir, rel, []age.Identity{identity}) == fileDecrypted
+}
+
+// Fixed test identities. A fuzz worker re-runs its target's setup, so a key
+// generated there would differ from the coordinator's and every valid seed
+// would take the wrong-key path; a fixed key decrypts the seeds in any process.
+const (
+	fixtureX25519Key = "AGE-SECRET-KEY-1UXADVKG7P5GTR9U5CXCD7EYG6W5Y86DYGNR52U4DWPGH26GRJWESZK9LVX"    // gitleaks:allow
+	fixtureHybridKey = "AGE-SECRET-KEY-PQ-1ECJSX9SY8UWEKSP24FQVS9GDM96AFSZ6CAXWCG45E9FC66065VTQ2RGD5U" // gitleaks:allow
+)
+
+// fixtureIdentities parses the fixed test keys.
+func fixtureIdentities(t testing.TB) (*age.X25519Identity, *age.HybridIdentity) {
+	t.Helper()
+	x, err := age.ParseX25519Identity(fixtureX25519Key)
+	if err != nil {
+		t.Fatalf("parse fixture X25519 key: %v", err)
+	}
+	h, err := age.ParseHybridIdentity(fixtureHybridKey)
+	if err != nil {
+		t.Fatalf("parse fixture hybrid key: %v", err)
+	}
+	return x, h
+}
+
+// isValidSeed reports whether data is one of a fuzz target's valid seeds,
+// which must always decrypt. In a fuzz worker the seeds arrive from the
+// coordinator and differ from the worker's own, so the check runs on the seed
+// pass; the fixed keys still let a worker decrypt the coordinator's seeds.
+func isValidSeed(data []byte, seeds ...[]byte) bool {
+	for _, s := range seeds {
+		if bytes.Equal(data, s) {
+			return true
+		}
+	}
+	return false
 }

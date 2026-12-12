@@ -88,7 +88,7 @@ func TestDecryptSingleFile_parent_not_a_directory_returns_failed(t *testing.T) {
 // --- runDecrypt ---
 
 func TestRunDecrypt_bareDecryptErrors(t *testing.T) {
-	identity, _ := age.GenerateX25519Identity()
+	identity, _ := age.GenerateHybridIdentity()
 
 	cfg := &config{RepoRoot: t.TempDir()}
 	code := runDecrypt(t.Context(), cfg, []age.Identity{identity})

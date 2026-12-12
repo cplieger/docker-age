@@ -12,7 +12,7 @@ import (
 // input. The source survives every pass, so the fixture is written once and
 // each iteration re-decrypts it, overwriting the sibling.
 func BenchmarkDecryptFile(b *testing.B) {
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		b.Fatalf("generate identity: %v", err)
 	}

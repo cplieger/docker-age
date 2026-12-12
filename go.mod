@@ -3,7 +3,7 @@ module github.com/cplieger/docker-age
 go 1.27.4
 
 require (
-	filippo.io/age v1.3.2
+	filippo.io/age v1.4.0
 	github.com/cplieger/go/envx v1.1.0
 	github.com/cplieger/go/health/v2 v2.0.0
 	github.com/cplieger/go/slogx v1.1.0
