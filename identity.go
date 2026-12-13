@@ -2,34 +2,27 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
-	"io"
-	"os"
+	"path/filepath"
 
 	"filippo.io/age"
+	"github.com/cplieger/go/filesafe"
 )
 
-// loadIdentities returns every identity in path for key rotation and bounds reads to 1 MB.
-func loadIdentities(path string) ([]age.Identity, error) {
-	f, err := os.Open(path) // #nosec G304 -- IDENTITY_PATH is operator configuration.
-	if err != nil {
-		return nil, fmt.Errorf("open IDENTITY_PATH key file: %w", pathCause(err))
-	}
-	defer func() { _ = f.Close() }()
+// maxKeyFileSize bounds the identity file read.
+const maxKeyFileSize = 1 << 20
 
-	const maxKeyFileSize = 1 << 20
-	info, err := f.Stat()
+// loadIdentities returns every identity in path for key rotation.
+func loadIdentities(ctx context.Context, path string) ([]age.Identity, error) {
+	absPath, err := filepath.Abs(path)
 	if err != nil {
-		return nil, fmt.Errorf("stat IDENTITY_PATH key file: %w", pathCause(err))
+		return nil, fmt.Errorf("resolve IDENTITY_PATH key file: %w", pathCause(err))
 	}
-	if info.Size() > maxKeyFileSize {
-		return nil, fmt.Errorf("key file too large: %d bytes (max %d)", info.Size(), maxKeyFileSize)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(f, maxKeyFileSize))
+	data, err := filesafe.ReadBounded(ctx, absPath, maxKeyFileSize)
 	if err != nil {
-		return nil, fmt.Errorf("read IDENTITY_PATH key file: %w", pathCause(err))
+		return nil, fmt.Errorf("read IDENTITY_PATH key file: %w", err)
 	}
 	if !hasContentLine(data) {
 		return nil, errors.New("key file holds no age identity " +

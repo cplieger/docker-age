@@ -23,9 +23,11 @@ Running a pass again gives the same result. Each pass reads the unchanged `.enc`
 
 ## Writing a plain file
 
-docker-age writes each plaintext to a new file in the same folder, with a random name ending `.age-decrypt-tmp` and mode 0600. It then checks that file and renames it over `<name>`. An app reading `<name>` sees the old contents or the new ones, never half a file. A failed write leaves `<name>` as it was, then empties and removes the temporary file. When that cleanup fails, the pass logs `temp cleanup error` with the file's name.
+docker-age writes each plaintext to a new file in the same folder, with a random name of the form `.atomicfile-<digits>.tmp` and mode 0600. It checks that the file kept mode 0600 and flushes it to disk. It then renames it over `<name>` and flushes the folder, so the new `<name>` survives a power loss. An app reading `<name>` sees the old contents or the new ones, never half a file.
 
-File names ending `.age-decrypt-tmp` are reserved for these files. A stopped pass can leave one behind. A later pass tries to remove those it recognizes as its own once they are 10 minutes old, empties one it cannot remove, and logs the reason when neither works. Keep your own files out of that name pattern.
+When the folder cannot be flushed, the pass logs `write is not durable` and still counts the file as decrypted. A failed write leaves `<name>` as it was, removes the temporary file and logs `write error`. A link, folder or other special file at `<name>` is never replaced, so the file fails.
+
+File names of the form `.atomicfile-<digits>.tmp` are reserved for these files, and a pass never reads one as a source or a plain file. A stopped pass can leave one behind. At the end of each pass that searches a folder, docker-age removes those that are more than 10 minutes old anywhere under that folder, and logs `orphan tmp files could not be removed` with a count when some remain. Keep your own files out of that name pattern.
 
 Several passes can run on the same checkout at once, as when two stacks deploy together. Each uses its own random temporary names. The cleanup leaves files younger than 10 minutes alone, so it does not touch a file another pass is writing.
 

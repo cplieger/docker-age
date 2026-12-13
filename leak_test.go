@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
 )
 
@@ -132,10 +133,11 @@ func TestDecryptAll_unopenable_root_names_setting_not_value(t *testing.T) {
 func TestVisit_unreadable_root_names_setting_not_value(t *testing.T) {
 	root := filepath.Join(t.TempDir(), leakCanary)
 	logs := captureLogText(t)
-	w := &treeWalk{ctx: t.Context(), root: root, name: repoRootName}
+	w := &treeWalk{ctx: t.Context(), name: repoRootName}
 
-	walkErr := &fs.PathError{Op: "open", Path: root, Err: syscall.EACCES}
-	if got := w.visit(root, nil, walkErr); got != filepath.SkipAll {
+	// The shape WalkDirInRoot hands its callback for an unreadable root.
+	walkErr := &filesafe.NameError{Name: ".", Detail: "stat the root", Err: &fs.PathError{Op: "stat", Path: root, Err: syscall.EACCES}}
+	if got := w.visit(".", nil, walkErr); got != fs.SkipAll {
 		t.Fatalf("visit(unreadable root) = %v, want SkipAll", got)
 	}
 	if w.rootWalkErr == nil {

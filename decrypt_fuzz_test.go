@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/cplieger/go/filesafe"
 )
 
 // FuzzDecryptFile feeds arbitrary .enc source content to decryptFile and pins
@@ -111,7 +112,7 @@ func FuzzDecryptFile(f *testing.F) {
 			t.Fatalf("readdir: %v", readDirErr)
 		}
 		for _, e := range entries {
-			if isOrphanTmpFile(e.Name()) {
+			if filesafe.IsPackageTemp(e.Name()) {
 				t.Errorf("decryptFile left tmp debris %q (input %q)", e.Name(), data)
 			}
 		}

@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"filippo.io/age"
+	"github.com/cplieger/go/filesafe"
 )
 
 // Tests for loadIdentities (identity.go): valid single/multi-identity key
@@ -20,7 +25,7 @@ func TestLoadIdentityValid(t *testing.T) {
 	keyPath := filepath.Join(tmpDir, "key.txt")
 	_ = os.WriteFile(keyPath, []byte(identity.String()+"\n"), 0o600)
 
-	loaded, err := loadIdentities(keyPath)
+	loaded, err := loadIdentities(t.Context(), keyPath)
 	if err != nil {
 		t.Fatalf("loadIdentities: %v", err)
 	}
@@ -38,12 +43,12 @@ func TestLoadIdentityErrors(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	t.Run("non-existent file", func(t *testing.T) {
-		if _, err := loadIdentities(filepath.Join(tmpDir, "nonexistent")); err == nil {
+		if _, err := loadIdentities(t.Context(), filepath.Join(tmpDir, "nonexistent")); err == nil {
 			t.Error("expected error")
 		}
 	})
 	t.Run("directory", func(t *testing.T) {
-		_, err := loadIdentities(tmpDir)
+		_, err := loadIdentities(t.Context(), tmpDir)
 		if err == nil || !strings.Contains(err.Error(), "read IDENTITY_PATH key file") {
 			t.Errorf("loadIdentities(dir) error = %v, want a read IDENTITY_PATH key file error", err)
 		}
@@ -51,7 +56,7 @@ func TestLoadIdentityErrors(t *testing.T) {
 	t.Run("oversized file", func(t *testing.T) {
 		p := filepath.Join(tmpDir, "huge.txt")
 		_ = os.WriteFile(p, bytes.Repeat([]byte("x"), 1<<20+1), 0o644)
-		_, err := loadIdentities(p)
+		_, err := loadIdentities(t.Context(), p)
 		if err == nil {
 			t.Error("expected error for oversized key file")
 		}
@@ -61,6 +66,32 @@ func TestLoadIdentityErrors(t *testing.T) {
 	})
 }
 
+// A named pipe at IDENTITY_PATH with no writer is refused at once; a blocking
+// open would hang the decrypt command until the deploy step times out.
+func TestLoadIdentity_fifo_is_refused_without_blocking(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping on Windows: no named pipes in the filesystem")
+	}
+	p := filepath.Join(t.TempDir(), "keys.txt")
+	if err := syscall.Mkfifo(p, 0o600); err != nil {
+		t.Skipf("mkfifo unavailable: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := loadIdentities(t.Context(), p)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, filesafe.ErrNotRegular) {
+			t.Errorf("loadIdentities(FIFO) error = %v, want a not-a-regular-file refusal", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("loadIdentities(FIFO) blocked waiting for a writer")
+	}
+}
+
 func TestLoadIdentity_key_at_exact_size_limit(t *testing.T) {
 	tmpDir := t.TempDir()
 
@@ -68,7 +99,7 @@ func TestLoadIdentity_key_at_exact_size_limit(t *testing.T) {
 	p := filepath.Join(tmpDir, "exact-1mb.txt")
 	_ = os.WriteFile(p, bytes.Repeat([]byte("x"), 1<<20), 0o644)
 
-	_, err := loadIdentities(p)
+	_, err := loadIdentities(t.Context(), p)
 	if err == nil {
 		t.Fatal("expected error for non-key content")
 	}
@@ -86,7 +117,7 @@ func TestLoadIdentity_key_with_comment_lines(t *testing.T) {
 	keyPath := filepath.Join(tmpDir, "key-with-comments.txt")
 	_ = os.WriteFile(keyPath, []byte(content), 0o600)
 
-	loaded, err := loadIdentities(keyPath)
+	loaded, err := loadIdentities(t.Context(), keyPath)
 	if err != nil {
 		t.Fatalf("loadIdentities with comments: %v", err)
 	}
@@ -111,7 +142,7 @@ func TestLoadIdentity_multiple_identities_returns_all(t *testing.T) {
 	keyPath := filepath.Join(tmpDir, "multi.txt")
 	_ = os.WriteFile(keyPath, []byte(content), 0o600)
 
-	loaded, err := loadIdentities(keyPath)
+	loaded, err := loadIdentities(t.Context(), keyPath)
 	if err != nil {
 		t.Fatalf("loadIdentities(multi): %v", err)
 	}
@@ -157,7 +188,7 @@ func TestLoadIdentity_content_table(t *testing.T) {
 			if err := os.WriteFile(keyPath, []byte(tt.content), 0o600); err != nil {
 				t.Fatalf("write: %v", err)
 			}
-			ids, err := loadIdentities(keyPath)
+			ids, err := loadIdentities(t.Context(), keyPath)
 			if tt.wantErr == "" {
 				if err != nil || len(ids) != 1 {
 					t.Fatalf("loadIdentities = %d identities, %v; want 1, nil", len(ids), err)
@@ -185,7 +216,7 @@ func TestLoadIdentity_hybrid(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded, err := loadIdentities(keyPath)
+	loaded, err := loadIdentities(t.Context(), keyPath)
 	if err != nil {
 		t.Fatalf("loadIdentities: %v", err)
 	}

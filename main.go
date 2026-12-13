@@ -56,7 +56,7 @@ func run(cfg *config) int {
 	defer stop()
 
 	if cfg.Mode == modeDecrypt {
-		identities, err := loadIdentities(cfg.KeyFile)
+		identities, err := loadIdentities(ctx, cfg.KeyFile)
 		if err != nil {
 			slog.Error("failed to load identities", "error", err)
 			return 1

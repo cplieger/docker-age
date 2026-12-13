@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/cplieger/go/filesafe"
 )
 
 // TestDecryptAll_concurrent_safe reproduces the production race the tmp-name
@@ -85,7 +86,7 @@ func TestDecryptAll_concurrent_safe(t *testing.T) {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		if isOrphanTmpFile(d.Name()) {
+		if filesafe.IsPackageTemp(d.Name()) {
 			t.Errorf("unexpected tmp debris: %s", path)
 		}
 		return nil
@@ -99,7 +100,7 @@ func TestDecryptAll_sweep_preserves_young_peer_tmps(t *testing.T) {
 	identity := newIdentity(t)
 	tmpDir := t.TempDir()
 
-	peerTmp := filepath.Join(tmpDir, "peer.env.12345.1"+tmpSuffix)
+	peerTmp := filepath.Join(tmpDir, filesafe.TempName())
 	if err := os.WriteFile(peerTmp, []byte("mid-flight"), 0o600); err != nil {
 		t.Fatalf("write peer tmp: %v", err)
 	}
@@ -113,13 +114,13 @@ func TestDecryptAll_sweep_preserves_young_peer_tmps(t *testing.T) {
 	}
 }
 
-// TestDecryptAll_sweep_removes_stale_per_pid_tmps asserts upgrade
-// compatibility: a sufficiently old legacy PID/counter temp is cleaned up.
-func TestDecryptAll_sweep_removes_stale_per_pid_tmps(t *testing.T) {
+// TestDecryptAll_sweep_removes_stale_tmps pins that a temp an interrupted
+// pass left, older than the sweep's age bound, is cleaned up.
+func TestDecryptAll_sweep_removes_stale_tmps(t *testing.T) {
 	identity := newIdentity(t)
 	tmpDir := t.TempDir()
 
-	staleTmp := filepath.Join(tmpDir, "abandoned.env.99999.1"+tmpSuffix)
+	staleTmp := filepath.Join(tmpDir, filesafe.TempName())
 	if err := os.WriteFile(staleTmp, []byte("from a SIGKILLed run"), 0o600); err != nil {
 		t.Fatalf("write stale tmp: %v", err)
 	}
@@ -137,8 +138,8 @@ func TestDecryptAll_sweep_removes_stale_per_pid_tmps(t *testing.T) {
 	}
 }
 
-// TestDecryptFile_random_tmp_is_reclaimed pins the observable naming
-// invariant: successful decrypt leaves no strict random-token temp behind.
+// TestDecryptFile_random_tmp_is_reclaimed pins that a successful decrypt
+// leaves no temp behind.
 func TestDecryptFile_random_tmp_is_reclaimed(t *testing.T) {
 	identity := newIdentity(t)
 	tmpDir := t.TempDir()
@@ -161,7 +162,7 @@ func TestDecryptFile_random_tmp_is_reclaimed(t *testing.T) {
 		t.Fatalf("readdir: %v", err)
 	}
 	for _, e := range entries {
-		if isOrphanTmpFile(e.Name()) {
+		if filesafe.IsPackageTemp(e.Name()) {
 			t.Errorf("decrypt temp %q should have been renamed away", e.Name())
 		}
 	}
@@ -180,43 +181,5 @@ func TestDecryptFile_random_tmp_is_reclaimed(t *testing.T) {
 	}
 	if !bytes.HasPrefix(srcData, []byte(armoredHeader)) {
 		t.Error("source lost its ciphertext")
-	}
-}
-
-// TestIsOrphanTmpFile pins the reserved namespace: random-token names and
-// strict legacy PID/counter names match; a generic marker suffix does not.
-func TestIsOrphanTmpFile(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		want  bool
-	}{
-		{name: "env legacy temp", input: "app.env.12345.7" + tmpSuffix, want: true},
-		{name: "legacy temp whose pid and counter carry zero digits", input: "app.env.1024.10" + tmpSuffix, want: true},
-		{name: "bare dotenv legacy temp", input: ".env.99999.1" + tmpSuffix, want: true},
-		{name: "non-env legacy temp", input: "config.yaml.4242.2" + tmpSuffix, want: true},
-		{name: "json legacy temp", input: "secrets.json.1.1" + tmpSuffix, want: true},
-		{name: "v3 random temp", input: "app.env.0123456789abcdef0123456789abcdef" + tmpSuffix, want: true},
-		{name: "marker alone", input: tmpSuffix, want: false},
-		{name: "malformed random token", input: "app.env.not-hex" + tmpSuffix, want: false},
-		{name: "plain env file", input: "app.env", want: false},
-		{name: "ciphertext source", input: "app.env" + encSuffix, want: false},
-		{name: "decrypted dotenv", input: ".env", want: false},
-		{name: "non env file", input: "config.txt", want: false},
-		{name: "legacy bare suffix no longer matched", input: ".env.tmp", want: false},
-		{name: "legacy pid-keyed suffix no longer matched", input: "app.env.tmp.12345.7", want: false},
-		{name: "marker not at end", input: "note" + tmpSuffix + ".bak", want: false},
-		{name: "marker substring missing leading dot", input: "fileage-decrypt-tmp", want: false},
-		// outputRelFor refuses a bare ".enc" source, so no pass can generate
-		// either of these two empty-output-name shapes.
-		{name: "random token with no output name", input: ".0123456789abcdef0123456789abcdef" + tmpSuffix, want: false},
-		{name: "legacy pid/counter with no output name", input: ".12345.7" + tmpSuffix, want: false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isOrphanTmpFile(tc.input); got != tc.want {
-				t.Errorf("isOrphanTmpFile(%q) = %v, want %v", tc.input, got, tc.want)
-			}
-		})
 	}
 }

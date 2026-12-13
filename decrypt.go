@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +16,7 @@ import (
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
+	"github.com/cplieger/go/filesafe"
 )
 
 const (
@@ -27,11 +26,9 @@ const (
 	// encSuffix separates tracked ciphertext from generated plaintext.
 	encSuffix = ".enc"
 
-	// tmpSuffix identifies only reserved decrypt temp names.
-	tmpSuffix = ".age-decrypt-tmp"
-
-	tempTokenBytes        = 16 // 128 bits; encoded as 32 lowercase hex chars
-	maxTempCreateAttempts = 32
+	// staleTempAge must outlast any concurrent pass's write, since the sweep
+	// cannot tell an orphan from a temp another pass is still writing.
+	staleTempAge = 10 * time.Minute
 )
 
 // Encrypted input and plaintext output remain bounded on every decrypt path.
@@ -120,57 +117,25 @@ const (
 	fileFailed                      // source could not be decrypted to its sibling
 )
 
-func validateSingleLinkRegular(info os.FileInfo) error {
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("not a regular file (mode %s)", info.Mode())
+// openSource opens a ciphertext source without following a final symlink
+// and refuses one with a second link: os.Root confines names, not inodes, so
+// a hard link could import ciphertext from outside the tree.
+func openSource(rootDir *os.Root, rel string) (*os.File, error) {
+	f, info, err := filesafe.OpenRegularInRootNoFollow(rootDir, rel)
+	if err != nil {
+		return nil, err
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return errors.New("link count unavailable")
+	switch {
+	case !ok:
+		err = errors.New("link count unavailable")
+	case stat.Nlink != 1:
+		err = fmt.Errorf("link count is %d, want 1", stat.Nlink)
+	default:
+		return f, nil
 	}
-	if stat.Nlink != 1 {
-		return fmt.Errorf("link count is %d, want 1", stat.Nlink)
-	}
-	return nil
-}
-
-// openRegularReadOnly rejects final symlinks and source replacement during open.
-func openRegularReadOnly(rootDir *os.Root, rel string) (*os.File, error) {
-	before, err := rootDir.Lstat(rel)
-	if err != nil {
-		return nil, err
-	}
-	if validationErr := validateSingleLinkRegular(before); validationErr != nil {
-		return nil, fmt.Errorf("unsafe source %q before open: %w", rel, validationErr)
-	}
-
-	f, err := rootDir.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, err
-	}
-	opened, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("stat opened source %q: %w", rel, err)
-	}
-	if validationErr := validateSingleLinkRegular(opened); validationErr != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("unsafe opened source %q: %w", rel, validationErr)
-	}
-	after, err := rootDir.Lstat(rel)
-	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("recheck opened source %q: %w", rel, err)
-	}
-	if validationErr := validateSingleLinkRegular(after); validationErr != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("unsafe source %q after open: %w", rel, validationErr)
-	}
-	if !os.SameFile(before, opened) || !os.SameFile(opened, after) {
-		_ = f.Close()
-		return nil, fmt.Errorf("source %q changed during open", rel)
-	}
-	return f, nil
+	_ = f.Close()
+	return nil, err
 }
 
 // decryptFile decrypts one ciphertext source to its sibling plaintext path.
@@ -184,7 +149,7 @@ func decryptFile(ctx context.Context, rootDir *os.Root, rel string, identities [
 		slog.Warn("invalid source name", "file", rel, "error", err)
 		return fileFailed
 	}
-	f, err := openRegularReadOnly(rootDir, rel)
+	f, err := openSource(rootDir, rel)
 	if err != nil {
 		slog.Warn("open error", "file", rel, "error", err)
 		return fileFailed
@@ -203,18 +168,17 @@ func decryptFile(ctx context.Context, rootDir *os.Root, rel string, identities [
 		return fileFailed
 	}
 
-	// Confirmed age-formatted: read the full ciphertext under the shared
-	// maxEncryptedSize cap. The peeked header is replayed via MultiReader so the
-	// bytes already consumed are not lost, and LimitReader bounds the total at
-	// maxEncryptedSize+1. Secret files are small (a few KB); anything over
-	// 10 MB is rejected to prevent OOM on a decompression bomb or runaway input.
-	data, err := io.ReadAll(io.LimitReader(io.MultiReader(bytes.NewReader(header), f), int64(maxEncryptedSize+1)))
-	if err != nil {
-		slog.Warn("read error", "file", rel, "error", err)
+	if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+		slog.Warn("read error", "file", rel, "error", seekErr)
 		return fileFailed
 	}
-	if len(data) > maxEncryptedSize {
-		slog.Warn("file exceeds max encrypted-input size, treating as failure", "file", rel, "size", len(data), "limit", maxEncryptedSize)
+	data, err := filesafe.ReadBoundedFile(ctx, f, maxEncryptedSize)
+	if tooLarge, ok := errors.AsType[*filesafe.FileTooLargeError](err); ok {
+		slog.Warn("file exceeds max encrypted-input size, treating as failure", "file", rel, "size", tooLarge.Size, "limit", maxEncryptedSize)
+		return fileFailed
+	}
+	if err != nil {
+		slog.Warn("read error", "file", rel, "error", err)
 		return fileFailed
 	}
 
@@ -248,7 +212,7 @@ func decryptFile(ctx context.Context, rootDir *os.Root, rel string, identities [
 // plaintext config); age ciphertext there means an un-migrated or misnamed
 // secret the pass cannot make available at its expected path.
 func sniffAgeFormat(rootDir *os.Root, rel string) (ageFormat, error) {
-	f, err := openRegularReadOnly(rootDir, rel)
+	f, err := openSource(rootDir, rel)
 	if err != nil {
 		return notAgeFormat, err
 	}
@@ -260,349 +224,23 @@ func sniffAgeFormat(rootDir *os.Root, rel string) (ageFormat, error) {
 	return detectAgeFormat(header), nil
 }
 
-// openExclusiveTemp creates a new 0600 file without following or truncating
-// anything already present at tmpName. Keeping this primitive separate makes
-// the pre-seeded regular-file, symlink, and hardlink cases directly testable.
-func openExclusiveTemp(rootDir *os.Root, tmpName string) (*os.File, error) {
-	return rootDir.OpenFile(tmpName,
-		os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
-}
-
-// createTempFile picks a cryptographically random, same-directory name from
-// the reserved v3 temp namespace. Randomness prevents another process that can
-// observe the tree from predicting the next name; O_EXCL is the security
-// boundary that refuses every pre-existing inode without touching it.
-func createTempFile(rootDir *os.Root, outRel string) (string, *os.File, error) {
-	var token [tempTokenBytes]byte
-	for range maxTempCreateAttempts {
-		if _, err := rand.Read(token[:]); err != nil {
-			return "", nil, fmt.Errorf("generate temp name: %w", err)
-		}
-		tmpName := outRel + "." + hex.EncodeToString(token[:]) + tmpSuffix
-		f, err := openExclusiveTemp(rootDir, tmpName)
-		if err == nil {
-			return tmpName, f, nil
-		}
-		if !errors.Is(err, fs.ErrExist) {
-			return "", nil, fmt.Errorf("create temp %q: %w", tmpName, err)
-		}
-	}
-	return "", nil, fmt.Errorf("create temp for %q: too many name collisions", outRel)
-}
-
-func writeAll(f *os.File, data []byte) error {
-	for len(data) > 0 {
-		n, err := f.Write(data)
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return io.ErrShortWrite
-		}
-		data = data[n:]
-	}
-	return nil
-}
-
-// validateTempFile pins the properties required before a plaintext inode may
-// be published or swept: regular, exactly 0600, and not hard-linked elsewhere.
-func validateTempFile(info os.FileInfo) error {
-	if err := validateSingleLinkRegular(info); err != nil {
-		return err
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		return fmt.Errorf("mode is %04o, want 0600", perm)
-	}
-	return nil
-}
-
-func truncateAndCloseOwnedTemp(temp *os.File, expected os.FileInfo) (os.FileInfo, error) {
-	var cleanupErrs []error
-	if expected == nil {
-		info, err := temp.Stat()
-		if err != nil {
-			cleanupErrs = append(cleanupErrs, fmt.Errorf("stat owned temp: %w", err))
-		} else {
-			expected = info
-		}
-	}
-	if err := temp.Truncate(0); err != nil {
-		cleanupErrs = append(cleanupErrs, fmt.Errorf("truncate owned temp: %w", err))
-	}
-	if err := temp.Close(); err != nil {
-		cleanupErrs = append(cleanupErrs, fmt.Errorf("close owned temp: %w", err))
-	}
-	return expected, errors.Join(cleanupErrs...)
-}
-
-func truncateOwnedTempPath(rootDir *os.Root, tmpName string, expected os.FileInfo) error {
-	current, err := rootDir.Lstat(tmpName)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("lstat temp path: %w", err)
-	}
-	if expected == nil || !os.SameFile(expected, current) {
-		return errors.New("temp path no longer names the owned inode")
-	}
-
-	f, err := rootDir.OpenFile(tmpName, os.O_WRONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return fmt.Errorf("reopen owned temp: %w", err)
-	}
-	info, statErr := f.Stat()
-	if statErr != nil {
-		return errors.Join(fmt.Errorf("stat reopened temp: %w", statErr), f.Close())
-	}
-	if !os.SameFile(expected, info) {
-		return errors.Join(errors.New("reopened temp is not the owned inode"), f.Close())
-	}
-	truncateErr := f.Truncate(0)
-	closeErr := f.Close()
-	if truncateErr != nil {
-		truncateErr = fmt.Errorf("truncate reopened temp: %w", truncateErr)
-	}
-	if closeErr != nil {
-		closeErr = fmt.Errorf("close reopened temp: %w", closeErr)
-	}
-	return errors.Join(truncateErr, closeErr)
-}
-
-func removeOwnedTempPath(rootDir *os.Root, tmpName string, expected os.FileInfo) error {
-	current, err := rootDir.Lstat(tmpName)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("recheck temp path: %w", err)
-	}
-	if expected == nil || !os.SameFile(expected, current) {
-		return errors.New("temp path changed during cleanup")
-	}
-	if err := rootDir.Remove(tmpName); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove owned temp: %w", err)
-	}
-	return nil
-}
-
-// wipeOwnedTempFile zeroes the inode held by temp before removing its name.
-// If the writer has already closed, it reopens the random path and requires
-// the same inode before truncating. It never truncates by an unchecked path,
-// so an attacker cannot swap in a symlink or hardlink victim during cleanup.
-func wipeOwnedTempFile(rootDir *os.Root, tmpName string, temp *os.File, expected os.FileInfo) error {
-	var cleanupErrs []error
-	if temp != nil {
-		var err error
-		expected, err = truncateAndCloseOwnedTemp(temp, expected)
-		cleanupErrs = append(cleanupErrs, err)
-	}
-	cleanupErrs = append(cleanupErrs,
-		truncateOwnedTempPath(rootDir, tmpName, expected),
-		removeOwnedTempPath(rootDir, tmpName, expected),
-	)
-	return errors.Join(cleanupErrs...)
-}
-
-// writeDecryptedSibling atomically publishes cleartext at outRel (the source
-// path minus .enc) via an exclusively-created random temp in the same
-// directory. Every byte is written through the owned descriptor, the inode is
-// forced to mode 0600 and link count 1, and all write/sync/close errors are
-// checked before the rename. The ciphertext source is never opened for write.
+// writeDecryptedSibling publishes cleartext at outRel (the source path minus
+// .enc) atomically as a 0600 file. The ciphertext source is never opened for
+// write.
 func writeDecryptedSibling(ctx context.Context, rootDir *os.Root, rel, outRel string, cleartext []byte) fileStatus {
-	tmpName, temp, err := createTempFile(rootDir, outRel)
-	if err != nil {
-		slog.Warn("temp create error", "file", rel, "output", outRel, "error", err)
-		return fileFailed
-	}
-
-	var expected os.FileInfo
-	committed := false
-	defer func() {
-		if committed {
-			return
-		}
-		if cleanupErr := wipeOwnedTempFile(rootDir, tmpName, temp, expected); cleanupErr != nil {
-			slog.Warn("temp cleanup error", "file", tmpName, "error", cleanupErr)
-		}
-	}()
-
-	if writeErr := writeAll(temp, cleartext); writeErr != nil {
-		slog.Warn("write error", "file", rel, "output", outRel, "error", writeErr)
-		return fileFailed
-	}
-	if chmodErr := temp.Chmod(0o600); chmodErr != nil {
-		slog.Warn("temp chmod error", "file", rel, "output", outRel, "error", chmodErr)
-		return fileFailed
-	}
-	if syncErr := temp.Sync(); syncErr != nil {
-		slog.Warn("temp sync error", "file", rel, "output", outRel, "error", syncErr)
-		return fileFailed
-	}
-	expected, err = temp.Stat()
-	if err != nil {
-		slog.Warn("temp stat error", "file", rel, "output", outRel, "error", err)
-		return fileFailed
-	}
-	if validateErr := validateTempFile(expected); validateErr != nil {
-		slog.Warn("unsafe temp file", "file", rel, "output", outRel, "error", validateErr)
-		return fileFailed
-	}
-	if closeErr := temp.Close(); closeErr != nil {
-		slog.Warn("temp close error", "file", rel, "output", outRel, "error", closeErr)
-		return fileFailed
-	}
-	temp = nil
-
-	// Recheck after close so a pre-rename path replacement or hardlink is
-	// detected. The random name makes the remaining check-to-rename race
-	// impractical under the documented stable-checkout deployment contract.
-	if revalidateErr := revalidateTempBeforeRename(rootDir, tmpName, expected); revalidateErr != nil {
-		slog.Warn("temp revalidation failed before rename", "file", rel, "output", outRel, "tmp", tmpName, "error", revalidateErr)
-		return fileFailed
-	}
-
-	// A cancellation that landed after the entry check (during decrypt or temp
-	// preparation) must not publish. Skipping the rename lets the deferred
-	// cleanup wipe the owned temp and shrinks the post-cancellation publication
-	// window to the single rename syscall below — the irreducible check-then-act
-	// race, matching the stdin path. runDecrypt's post-loop ctx guard turns this
-	// skip into the pass's non-zero exit.
-	if ctx.Err() != nil {
+	_, err := filesafe.WriteFileInRoot(ctx, rootDir, outRel, cleartext, filesafe.WithMode(0o600))
+	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+		// filesafe refuses a done ctx only before the rename, so nothing was
+		// published; runDecrypt's post-loop ctx guard fails the pass.
 		slog.Debug("canceled before publishing output", "file", rel, "output", outRel, "error", ctx.Err())
 		return fileSkipped
 	}
-	if err := rootDir.Rename(tmpName, outRel); err != nil {
-		slog.Warn("rename error", "file", rel, "output", outRel, "tmp", tmpName, "error", err)
+	if err != nil {
+		slog.Warn("write error", "file", rel, "output", outRel, "error", err)
 		return fileFailed
 	}
-	committed = true
 	slog.Info("decrypted", "file", rel, "output", outRel)
 	return fileDecrypted
-}
-
-// revalidateTempBeforeRename re-checks, after the temp is closed, that tmpName
-// still resolves to the same owned inode with a safe mode and single link, so a
-// pre-rename path replacement or hardlink is caught before the publish. The
-// random temp name makes the residual check-to-rename race impractical under
-// the stable-checkout contract. The specific cause is returned (not logged) so
-// the caller can attach its file/output/tmp fields in one place.
-func revalidateTempBeforeRename(rootDir *os.Root, tmpName string, expected os.FileInfo) error {
-	current, err := rootDir.Lstat(tmpName)
-	if err != nil {
-		return fmt.Errorf("temp path vanished: %w", err)
-	}
-	if !os.SameFile(expected, current) {
-		return errors.New("temp path changed")
-	}
-	if err := validateTempFile(current); err != nil {
-		return fmt.Errorf("unsafe temp file: %w", err)
-	}
-	return nil
-}
-
-// sweepOrphanTmpFile removes a stale temp only after opening it with
-// O_NOFOLLOW and validating the strict namespace, regular-file mode, 0600
-// permissions, and single link. If unlink fails, it truncates the validated
-// descriptor—not the path—so a swapped symlink or hardlink cannot target an
-// unrelated file.
-func sweepOrphanTmpFile(rootDir *os.Root, rel string, staleThreshold time.Duration) bool {
-	if !isOrphanTmpFile(filepath.Base(rel)) {
-		return false
-	}
-	f, err := rootDir.OpenFile(rel, os.O_WRONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false // renamed or swept by a concurrent pass
-	}
-	if err != nil {
-		slog.Warn("orphan tmp inspection failed", "file", rel, "error", err)
-		return false
-	}
-	defer func() { _ = f.Close() }()
-
-	info, err := f.Stat()
-	if err != nil {
-		slog.Warn("orphan tmp stat failed", "file", rel, "error", err)
-		return false
-	}
-	if validateErr := validateTempFile(info); validateErr != nil {
-		slog.Warn("refusing unsafe orphan tmp file", "file", rel, "error", validateErr)
-		return false
-	}
-	if info.ModTime().After(time.Now().Add(-staleThreshold)) {
-		return false
-	}
-	current, err := rootDir.Lstat(rel)
-	if err != nil {
-		return false
-	}
-	if !os.SameFile(info, current) {
-		slog.Warn("orphan tmp path changed during inspection", "file", rel)
-		return false
-	}
-
-	if err := rootDir.Remove(rel); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false
-		}
-		if truncateErr := f.Truncate(0); truncateErr != nil {
-			slog.Warn("orphan tmp cleanup failed", "file", rel,
-				"remove_error", err, "truncate_error", truncateErr)
-			return false
-		}
-		slog.Info("orphan tmp file truncated to zero (could not remove)",
-			"file", rel, "remove_error", err)
-		return false
-	}
-	slog.Info("removed orphan tmp file", "file", rel)
-	return true
-}
-
-// isOrphanTmpFile recognizes only names this project has generated: the v3
-// random-token grammar and the strict legacy PID/counter grammar. The final
-// namespace is reserved; unrelated names that merely end in tmpSuffix are not
-// touched.
-func isOrphanTmpFile(name string) bool {
-	stem, ok := strings.CutSuffix(filepath.Base(name), tmpSuffix)
-	if !ok {
-		return false
-	}
-	// A dot at index 0 is not a separator for this grammar: every generated
-	// temp is named after a non-empty output name, so an empty stem before the
-	// token is refused (outputRelFor already refuses a bare ".enc" source, so
-	// an empty output name cannot occur).
-	base, token, found := strings.CutLast(stem, ".")
-	if !found || base == "" {
-		return false
-	}
-	if len(token) == tempTokenBytes*2 && isLowerHex(token) {
-		return true
-	}
-	outName, pid, pidFound := strings.CutLast(base, ".")
-	return pidFound && outName != "" && isPositiveDecimal(pid) && isPositiveDecimal(token)
-}
-
-func isLowerHex(s string) bool {
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return s != ""
-}
-
-func isPositiveDecimal(s string) bool {
-	if s == "" {
-		return false
-	}
-	nonzero := false
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-		nonzero = nonzero || r != '0'
-	}
-	return nonzero
 }
 
 // matchesAnyExt reports whether name ends in one of the given extensions. An
@@ -624,17 +262,14 @@ func matchesAnyExt(name string, extensions []string) bool {
 
 // treeWalk holds accounting for one decryptAll pass.
 type treeWalk struct {
-	ctx            context.Context
-	rootWalkErr    error
-	rootDir        *os.Root
-	root           string
-	name           targetName
-	identities     []age.Identity
-	extensions     []string
-	result         decryptResult
-	staleThreshold time.Duration
-	orphansRemoved int
-	canceled       bool
+	ctx         context.Context
+	rootWalkErr error
+	rootDir     *os.Root
+	name        targetName
+	identities  []age.Identity
+	extensions  []string
+	result      decryptResult
+	canceled    bool
 }
 
 func (w *treeWalk) visitCiphertext(rel string, d fs.DirEntry) {
@@ -673,37 +308,28 @@ func (w *treeWalk) visitPlaintext(rel string, d fs.DirEntry) {
 	w.checkStray(rel)
 }
 
-// visit is the filepath.WalkDir callback for one tree entry: it honors context
-// cancellation, records walk errors, reclaims orphaned decrypt temps, decrypts
-// matching .enc candidates, and applies the stray-ciphertext guard to matching
-// non-.enc files, folding every outcome into w.
-func (w *treeWalk) visit(path string, d fs.DirEntry, walkErr error) error {
+// visit is the filesafe.WalkDirInRoot callback for one tree entry: it honors
+// context cancellation, records walk errors, decrypts matching .enc
+// candidates, and applies the stray-ciphertext guard to matching non-.enc
+// files, folding every outcome into w.
+func (w *treeWalk) visit(rel string, d fs.DirEntry, walkErr error) error {
 	if w.ctx.Err() != nil {
 		w.canceled = true
-		return filepath.SkipAll
+		return fs.SkipAll
 	}
 	if walkErr != nil {
-		if recordWalkError(&w.result, w.root, path, w.name, walkErr) {
-			w.rootWalkErr = fmt.Errorf("walk %s: %w", w.name, pathCause(walkErr))
-			return filepath.SkipAll
+		if recordWalkError(&w.result, rel, w.name, walkErr) {
+			w.rootWalkErr = fmt.Errorf("walk %s: %w", w.name, walkErr)
+			return fs.SkipAll
 		}
-		return nil
-	}
-	rel, relErr := filepath.Rel(w.root, path)
-	if relErr != nil {
 		return nil
 	}
 	// The walk root itself is a container, not an entry selected by its name.
-	if rel == "." && d.IsDir() {
+	if rel == "." {
 		return nil
 	}
-
-	// Reclaim only names in the strict reserved temp namespace. The sweep does
-	// its own no-follow regular/mode/link validation before touching an inode.
-	if isOrphanTmpFile(d.Name()) {
-		if sweepOrphanTmpFile(w.rootDir, rel, w.staleThreshold) {
-			w.orphansRemoved++
-		}
+	// A concurrent pass's in-flight temp is neither a source nor an output.
+	if filesafe.IsPackageTemp(d.Name()) {
 		return nil
 	}
 
@@ -753,25 +379,36 @@ func decryptAll(ctx context.Context, root string, name targetName, identities []
 	defer func() { _ = rootDir.Close() }()
 
 	w := &treeWalk{
-		ctx:            ctx,
-		root:           root,
-		name:           name,
-		rootDir:        rootDir,
-		identities:     identities,
-		extensions:     extensions,
-		staleThreshold: 10 * time.Minute,
+		ctx:        ctx,
+		name:       name,
+		rootDir:    rootDir,
+		identities: identities,
+		extensions: extensions,
 	}
-	_ = filepath.WalkDir(root, w.visit)
+	walkErr := filesafe.WalkDirInRoot(ctx, rootDir, w.visit)
 
 	if w.rootWalkErr != nil {
 		return w.result, w.rootWalkErr
 	}
-	if w.canceled {
+	if w.canceled || walkErr != nil {
 		slog.Error("decryption canceled before completing the tree", "target", name, "error", ctx.Err())
 		return w.result, fmt.Errorf("decryption canceled: %w", ctx.Err())
 	}
-	slog.Debug("orphan tmp sweep complete", "removed", w.orphansRemoved)
+	sweepStaleTemps(ctx, rootDir)
 	return w.result, nil
+}
+
+// sweepStaleTemps removes the temps an interrupted pass left anywhere in the
+// tree. A sweep failure is logged and never changes the pass's verdict.
+func sweepStaleTemps(ctx context.Context, rootDir *os.Root) {
+	swept, err := filesafe.CleanupStaleTempsInRoot(ctx, rootDir, staleTempAge, filesafe.WithRecursive(true))
+	if err != nil {
+		slog.Warn("orphan tmp sweep failed", "error", err)
+	}
+	if swept.Failed > 0 {
+		slog.Warn("orphan tmp files could not be removed", "failed", swept.Failed)
+	}
+	slog.Debug("orphan tmp sweep complete", "removed", swept.Removed)
 }
 
 // recordWalkError logs and accounts for an error reported by the tree walk.
@@ -779,12 +416,12 @@ func decryptAll(ctx context.Context, root string, name targetName, identities []
 // (e.g. a stale mount), so it returns true to abort the pass. Any deeper
 // per-entry error is logged, counted in WalkErrors, and tolerated (returns
 // false) so a single unreadable subdir does not abort the rest of the walk.
-func recordWalkError(result *decryptResult, root, path string, name targetName, walkErr error) bool {
-	if path == root {
-		slog.Error("repo root unreadable", "target", name, "error", pathCause(walkErr))
+func recordWalkError(result *decryptResult, rel string, name targetName, walkErr error) bool {
+	if rel == "." {
+		slog.Error("repo root unreadable", "target", name, "error", walkErr)
 		return true
 	}
-	slog.Warn("walk error", "path", path, "error", walkErr)
+	slog.Warn("walk error", "path", rel, "error", walkErr)
 	result.WalkErrors++
 	return false
 }

@@ -6,9 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"syscall"
 	"testing"
-	"time"
 
 	"filippo.io/age"
 )
@@ -562,55 +560,10 @@ func TestMatchesAnyExt(t *testing.T) {
 	}
 }
 
-// The read primitive must reject final symlinks and FIFOs without following
-// or blocking on either.
-func TestOpenRegularReadOnly_rejects_symlink_and_fifo(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows: symlink/FIFO behavior differs")
-	}
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "target"), []byte("data"), 0o600); err != nil {
-		t.Fatalf("write target: %v", err)
-	}
-	if err := os.Symlink("target", filepath.Join(dir, "link.env"+encSuffix)); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-	if err := syscall.Mkfifo(filepath.Join(dir, "pipe.env"+encSuffix), 0o600); err != nil {
-		t.Skipf("mkfifo unavailable: %v", err)
-	}
-	rootDir, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatalf("OpenRoot: %v", err)
-	}
-	defer func() { _ = rootDir.Close() }()
-
-	if f, err := openRegularReadOnly(rootDir, "link.env"+encSuffix); err == nil {
-		_ = f.Close()
-		t.Error("openRegularReadOnly(symlink) = nil error, want refusal")
-	}
-
-	done := make(chan error, 1)
-	go func() {
-		f, openErr := openRegularReadOnly(rootDir, "pipe.env"+encSuffix)
-		if f != nil {
-			_ = f.Close()
-		}
-		done <- openErr
-	}()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Error("openRegularReadOnly(FIFO) = nil error, want refusal")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("openRegularReadOnly(FIFO) blocked waiting for a writer")
-	}
-}
-
 // A regular hardlink can import an inode from outside the configured root.
 // Source reads require link count one so os.Root's pathname confinement
 // cannot be turned into a cross-root decryption oracle.
-func TestOpenRegularReadOnly_rejects_source_with_multiple_links(t *testing.T) {
+func TestOpenSource_rejects_source_with_multiple_links(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping on Windows: hardlink behavior differs")
 	}
@@ -633,9 +586,9 @@ func TestOpenRegularReadOnly_rejects_source_with_multiple_links(t *testing.T) {
 		t.Fatalf("OpenRoot: %v", err)
 	}
 	defer func() { _ = rootDir.Close() }()
-	if f, err := openRegularReadOnly(rootDir, filepath.Base(insidePath)); err == nil {
+	if f, err := openSource(rootDir, filepath.Base(insidePath)); err == nil {
 		_ = f.Close()
-		t.Fatal("openRegularReadOnly(hardlink) = nil error, want link-count refusal")
+		t.Fatal("openSource(hardlink) = nil error, want link-count refusal")
 	}
 	assertSourcePreserved(t, outsidePath, []byte("ciphertext"))
 }
@@ -686,7 +639,7 @@ func TestDecrypt_ciphertext_from_age_v1_3_2(t *testing.T) {
 	if err := os.WriteFile(keyPath, []byte(fixtureX25519Key+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	identities, err := loadIdentities(keyPath)
+	identities, err := loadIdentities(t.Context(), keyPath)
 	if err != nil {
 		t.Fatalf("loadIdentities: %v", err)
 	}

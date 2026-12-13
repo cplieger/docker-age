@@ -8,11 +8,11 @@ docker-age fails closed. Each of these fails the pass with a non-zero exit, so t
 
 - A `.enc` file that is not age-encrypted, or that none of your identities can decrypt.
 - A source that is a link, a hard-linked file, a named pipe, a device or a folder. A source must be a plain file with one link.
-- A link or other special file at a plain file's name, when `--ext` matches that name.
+- A link or other special file at a plain file's name, when `--ext` matches that name or a `<name>.enc` file beside it is decrypted.
 - Encrypted text at a plain file's name, when `--ext` matches that name and no regular `<name>.enc` file sits beside it. With that file beside it, the result of decrypting `<name>.enc` decides instead.
 - A source path that is replaced by a different file while docker-age opens it.
 
-docker-age reads each encrypted file, and writes, checks and replaces each plain file, through a handle on the folder being searched. A path cannot lead outside that folder, and a link cannot pull a file in from elsewhere. The identity file is opened read-only, and an identity that fails to parse is reported without its contents. Each plaintext is created with mode 0600, owned by the container's user, and checked again before it replaces the old file.
+docker-age reads each encrypted file, and writes, checks and replaces each plain file, through a handle on the folder being searched. A path cannot lead outside that folder, and a link cannot pull a file in from elsewhere. The identity file is opened read-only, without waiting on a named pipe, and an identity that fails to parse is reported without its contents. Each plaintext is created with mode 0600, owned by the container's user, and checked again before it replaces the old file.
 
 ## What it leaves to you
 
