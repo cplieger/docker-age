@@ -27,7 +27,7 @@ docker-age writes each plaintext to a new file in the same folder, with a random
 
 When the folder cannot be flushed, the pass logs `write is not durable` and still counts the file as decrypted. A failed write leaves `<name>` as it was, removes the temporary file and logs `write error`. A link, folder or other special file at `<name>` is never replaced, so the file fails.
 
-File names of the form `.atomicfile-<digits>.tmp` are reserved for these files, and a pass never reads one as a source or a plain file. A stopped pass can leave one behind. At the end of each pass that searches a folder, docker-age removes those that are more than 10 minutes old anywhere under that folder, and logs `orphan tmp files could not be removed` with a count when some remain. Keep your own files out of that name pattern.
+File names of the form `.atomicfile-<digits>.tmp` are reserved for these files, and a pass never reads one as a source or a plain file. A stopped pass can leave one behind. At the end of each pass that searches a folder, docker-age removes those that are more than 10 minutes old anywhere under that folder. A temporary file it cannot remove is left as it is and counted in the line `orphan tmp files could not be removed`. Delete it by hand. Keep your own files out of that name pattern.
 
 Several passes can run on the same checkout at once, as when two stacks deploy together. Each uses its own random temporary names. The cleanup leaves files younger than 10 minutes alone, so it does not touch a file another pass is writing.
 

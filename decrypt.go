@@ -117,10 +117,10 @@ const (
 	fileFailed                      // source could not be decrypted to its sibling
 )
 
-// openSource opens a ciphertext source without following a final symlink
-// and refuses one with a second link: os.Root confines names, not inodes, so
-// a hard link could import ciphertext from outside the tree.
-func openSource(rootDir *os.Root, rel string) (*os.File, error) {
+// openTreeFile opens a file in the tree to read it, refusing a final symlink
+// and a second link: os.Root confines names, not inodes, so a hard link could
+// import a file from outside the tree.
+func openTreeFile(rootDir *os.Root, rel string) (*os.File, error) {
 	f, info, err := filesafe.OpenRegularInRootNoFollow(rootDir, rel)
 	if err != nil {
 		return nil, err
@@ -149,7 +149,7 @@ func decryptFile(ctx context.Context, rootDir *os.Root, rel string, identities [
 		slog.Warn("invalid source name", "file", rel, "error", err)
 		return fileFailed
 	}
-	f, err := openSource(rootDir, rel)
+	f, err := openTreeFile(rootDir, rel)
 	if err != nil {
 		slog.Warn("open error", "file", rel, "error", err)
 		return fileFailed
@@ -212,7 +212,7 @@ func decryptFile(ctx context.Context, rootDir *os.Root, rel string, identities [
 // plaintext config); age ciphertext there means an un-migrated or misnamed
 // secret the pass cannot make available at its expected path.
 func sniffAgeFormat(rootDir *os.Root, rel string) (ageFormat, error) {
-	f, err := openSource(rootDir, rel)
+	f, err := openTreeFile(rootDir, rel)
 	if err != nil {
 		return notAgeFormat, err
 	}
@@ -343,11 +343,11 @@ func (w *treeWalk) visit(rel string, d fs.DirEntry, walkErr error) error {
 
 // checkStray fails when an output path holds ciphertext instead of plaintext.
 func (w *treeWalk) checkStray(rel string) {
-	// Lexical walks visit "x.env" before "x.env.enc". If a valid regular
-	// sibling source exists, let that source's own decrypt result gate the pass
-	// instead of first failing on stale ciphertext that the same pass replaces.
-	// Lstat deliberately refuses a symlink source: non-regular candidates are
-	// reported as failures by visit and must not suppress this guard.
+	// The sibling Lstat, not the walk's visit order, decides this case: when a
+	// regular "x.env.enc" exists, that source's own decrypt result gates the
+	// pass instead of the stale ciphertext the same pass replaces. Lstat
+	// refuses a symlink source: visit fails non-regular candidates, so they
+	// must not suppress this guard.
 	if info, err := w.rootDir.Lstat(rel + encSuffix); err == nil && info.Mode().IsRegular() {
 		slog.Debug("plaintext path has a ciphertext sibling; source outcome will gate the pass", "file", rel)
 		return

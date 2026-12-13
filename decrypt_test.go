@@ -563,7 +563,7 @@ func TestMatchesAnyExt(t *testing.T) {
 // A regular hardlink can import an inode from outside the configured root.
 // Source reads require link count one so os.Root's pathname confinement
 // cannot be turned into a cross-root decryption oracle.
-func TestOpenSource_rejects_source_with_multiple_links(t *testing.T) {
+func TestOpenTreeFile_rejects_source_with_multiple_links(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping on Windows: hardlink behavior differs")
 	}
@@ -586,9 +586,9 @@ func TestOpenSource_rejects_source_with_multiple_links(t *testing.T) {
 		t.Fatalf("OpenRoot: %v", err)
 	}
 	defer func() { _ = rootDir.Close() }()
-	if f, err := openSource(rootDir, filepath.Base(insidePath)); err == nil {
+	if f, err := openTreeFile(rootDir, filepath.Base(insidePath)); err == nil {
 		_ = f.Close()
-		t.Fatal("openSource(hardlink) = nil error, want link-count refusal")
+		t.Fatal("openTreeFile(hardlink) = nil error, want link-count refusal")
 	}
 	assertSourcePreserved(t, outsidePath, []byte("ciphertext"))
 }

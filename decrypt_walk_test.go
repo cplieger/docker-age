@@ -21,9 +21,9 @@ import (
 
 // Tests for decryptAll, the directory-walk orchestration: per-outcome
 // counting, candidate selection by the .enc suffix, the --ext output-name
-// filter, the stray-ciphertext guard, the in-walk orphan-tmp sweep, symlink
-// containment, multi-identity rotation, and context cancellation. The
-// single-file decrypt path is in decrypt_test.go.
+// filter, the stray-ciphertext guard, the orphan-tmp sweep that runs once
+// after the walk, symlink containment, multi-identity rotation, and context
+// cancellation. The single-file decrypt path is in decrypt_test.go.
 
 func TestDecryptAllEmptyDirectory(t *testing.T) {
 	identity := newIdentity(t)
@@ -660,6 +660,28 @@ func TestDecryptAll_sweeps_orphan_tmp_files(t *testing.T) {
 	if _, err := os.Stat(orphan2File); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("orphan %s should have been removed, stat err = %v", orphan2File, err)
 	}
+}
+
+// A filesafe temp is skipped even when --ext matches its name: a concurrent
+// pass's in-flight plaintext temp would otherwise count as stray ciphertext
+// once it holds an age header, and fail this pass.
+func TestDecryptAll_ext_matching_a_filesafe_temp_skips_it(t *testing.T) {
+	identity := newIdentity(t)
+	tmpDir := t.TempDir()
+	temp := writeEncryptedEnv(t, tmpDir, filesafe.TempName(), []byte("KEY=value\n"), identity.Recipient())
+	before, err := os.ReadFile(temp)
+	if err != nil {
+		t.Fatalf("read temp: %v", err)
+	}
+
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, []string{".tmp"})
+	if err != nil {
+		t.Fatalf("decryptAll: %v", err)
+	}
+	if result != (decryptResult{}) {
+		t.Fatalf("decryptAll over a filesafe temp under --ext .tmp = %+v, want all zero", result)
+	}
+	assertSourcePreserved(t, temp, before)
 }
 
 // A source encrypted to the SECOND identity in the key file must decrypt when
