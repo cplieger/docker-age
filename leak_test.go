@@ -3,12 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 
 	"filippo.io/age"
@@ -130,20 +129,31 @@ func TestDecryptAll_unopenable_root_names_setting_not_value(t *testing.T) {
 	assertNamesSettingNotCanary(t, "log", logs.String(), "cannot open repo root", "REPO_ROOT")
 }
 
+// Removing the root after it is opened makes the walk's read of "." fail
+// for any user, root included.
 func TestVisit_unreadable_root_names_setting_not_value(t *testing.T) {
 	root := filepath.Join(t.TempDir(), leakCanary)
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	rootDir, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer func() { _ = rootDir.Close() }()
+	if err := os.Remove(root); err != nil {
+		t.Fatalf("remove root: %v", err)
+	}
 	logs := captureLogText(t)
-	w := &treeWalk{ctx: t.Context(), name: repoRootName}
+	w := &treeWalk{ctx: t.Context(), name: repoRootName, rootDir: rootDir}
 
-	// The shape WalkDirInRoot hands its callback for an unreadable root.
-	walkErr := &filesafe.NameError{Name: ".", Detail: "stat the root", Err: &fs.PathError{Op: "stat", Path: root, Err: syscall.EACCES}}
-	if got := w.visit(".", nil, walkErr); got != fs.SkipAll {
-		t.Fatalf("visit(unreadable root) = %v, want SkipAll", got)
+	if err := filesafe.WalkDirInRoot(t.Context(), rootDir, w.visit); err != nil {
+		t.Fatalf("WalkDirInRoot = %v, want nil after visit's SkipAll", err)
 	}
 	if w.rootWalkErr == nil {
 		t.Fatal("visit(unreadable root) left rootWalkErr nil")
 	}
-	assertNamesSettingNotCanary(t, "error", w.rootWalkErr.Error(), "permission denied")
+	assertNamesSettingNotCanary(t, "error", w.rootWalkErr.Error(), "no such file or directory")
 	assertNamesSettingNotCanary(t, "log", logs.String(), "repo root unreadable", "REPO_ROOT")
 }
 
@@ -159,6 +169,36 @@ func TestDecryptSingleFile_unopenable_parent_names_target_not_value(t *testing.T
 		t.Errorf("decryptSingleFile(parent not a directory) = %d, want %d (fileFailed)", got, fileFailed)
 	}
 	assertNamesSettingNotCanary(t, "log", logs.String(), "target 1")
+}
+
+// A folder the process can write and enter but not read lets the rename land
+// while the folder fsync fails, which logs the not-durable line.
+func TestWriteDecryptedSibling_not_durable_line_names_output_not_root(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping on Windows: directory permission bits unreliable")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("skipping as root: root opens an unreadable directory")
+	}
+	dir := filepath.Join(t.TempDir(), leakCanary)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	rootDir, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer func() { _ = rootDir.Close() }()
+	if err := os.Chmod(dir, 0o333); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	logs := captureLogText(t)
+
+	if got := writeDecryptedSibling(t.Context(), rootDir, "app.env"+encSuffix, "app.env", []byte("SECRET=plaintext\n")); got != fileDecrypted {
+		t.Fatalf("writeDecryptedSibling = %d, want %d (fileDecrypted)", got, fileDecrypted)
+	}
+	assertNamesSettingNotCanary(t, "log", logs.String(), "write is not durable", "app.env")
 }
 
 func TestParseConfig_rejected_argument_names_position_not_value(t *testing.T) {
