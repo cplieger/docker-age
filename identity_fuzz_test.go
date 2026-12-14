@@ -26,7 +26,7 @@ func FuzzLoadIdentity(f *testing.F) {
 		if err := os.WriteFile(keyPath, data, 0o600); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		ids, err := loadIdentities(keyPath)
+		ids, err := loadIdentities(t.Context(), keyPath)
 		if err != nil {
 			if ids != nil {
 				t.Errorf("loadIdentities returned %d identities alongside error %v, want nil",

@@ -9,19 +9,21 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"filippo.io/age"
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
 )
 
 // Tests for decryptAll, the directory-walk orchestration: per-outcome
 // counting, candidate selection by the .enc suffix, the --ext output-name
-// filter, the stray-ciphertext guard, the in-walk orphan-tmp sweep, symlink
-// containment, multi-identity rotation, and context cancellation. The
-// single-file decrypt path is in decrypt_test.go.
+// filter, the stray-ciphertext guard, the orphan-tmp sweep that runs once
+// after the walk, symlink containment, multi-identity rotation, and context
+// cancellation. The single-file decrypt path is in decrypt_test.go.
 
 func TestDecryptAllEmptyDirectory(t *testing.T) {
 	identity := newIdentity(t)
@@ -99,11 +101,10 @@ func TestDecryptAllSymlinkOutsideRoot(t *testing.T) {
 	assertSourcePreserved(t, outsideSrc, encrypted)
 }
 
-// A symlink at the OUTPUT path must not let the rename write through to the
-// link target: rename(2) replaces the link itself, leaving the linked-to file
-// outside the root untouched. v2 wrote over its candidate directly; v3 writes
-// a derived output path an attacker-shaped tree could pre-seed.
-func TestDecryptAll_output_symlink_is_replaced_not_followed(t *testing.T) {
+// A symlink at the OUTPUT path is refused rather than replaced: the file
+// fails, the link stays, and the file it points to outside the root is
+// untouched.
+func TestDecryptAll_output_symlink_is_refused_not_followed(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping on Windows: symlinks require elevated privileges")
 	}
@@ -117,8 +118,7 @@ func TestDecryptAll_output_symlink_is_replaced_not_followed(t *testing.T) {
 		t.Fatalf("write victim: %v", err)
 	}
 
-	original := []byte("SECRET=value\n")
-	writeEncryptedEnv(t, repoDir, "app.env"+encSuffix, original, identity.Recipient())
+	writeEncryptedEnv(t, repoDir, "app.env"+encSuffix, []byte("SECRET=value\n"), identity.Recipient())
 	if err := os.Symlink(victim, filepath.Join(repoDir, "app.env")); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
@@ -127,11 +127,9 @@ func TestDecryptAll_output_symlink_is_replaced_not_followed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decryptAll: %v", err)
 	}
-	if result.Decrypted != 1 {
-		t.Fatalf("Decrypted = %d, want 1", result.Decrypted)
+	if result.Decrypted != 0 || result.Failed != 1 {
+		t.Errorf("result = %+v, want Decrypted=0 Failed=1", result)
 	}
-
-	// The victim outside the root is untouched.
 	got, err := os.ReadFile(victim)
 	if err != nil {
 		t.Fatalf("read victim: %v", err)
@@ -139,20 +137,12 @@ func TestDecryptAll_output_symlink_is_replaced_not_followed(t *testing.T) {
 	if string(got) != "do not clobber\n" {
 		t.Errorf("output symlink was followed: victim = %q", got)
 	}
-	// The output path is now a regular file holding the plaintext.
 	info, err := os.Lstat(filepath.Join(repoDir, "app.env"))
 	if err != nil {
 		t.Fatalf("lstat output: %v", err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		t.Error("output path is still a symlink, want a regular file replacing it")
-	}
-	outData, err := os.ReadFile(filepath.Join(repoDir, "app.env"))
-	if err != nil {
-		t.Fatalf("read output: %v", err)
-	}
-	if !bytes.Equal(outData, original) {
-		t.Errorf("output = %q, want %q", outData, original)
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("output path mode = %s, want the symlink left in place", info.Mode())
 	}
 }
 
@@ -398,14 +388,13 @@ func TestDecryptAll_fails_oversized_encrypted_source(t *testing.T) {
 
 	// Both this guard and a failed decrypt count the same way (one Failed), so
 	// the diagnostic is the operator's only evidence for why the deploy
-	// stopped. It must name the size refusal and report the bytes actually
-	// read: one past the cap, never the whole file.
+	// stopped. It must name the size refusal and the source's size.
 	if got := rec.CountExact("file exceeds max encrypted-input size, treating as failure"); got != 1 {
 		t.Errorf("size-refusal records = %d, want 1 (messages=%v)", got, rec.Messages())
 	}
-	if !rec.HasAttr("file exceeds max encrypted-input size", "size", "10485761") {
+	if want := strconv.Itoa(len(bigData)); !rec.HasAttr("file exceeds max encrypted-input size", "size", want) {
 		got, ok := rec.AttrValue("file exceeds max encrypted-input size", "size")
-		t.Errorf("size attr = %q (found=%v), want 10485761 (one byte past the cap)", got, ok)
+		t.Errorf("size attr = %q (found=%v), want %s (the source's size)", got, ok, want)
 	}
 
 	data, err := os.ReadFile(srcPath)
@@ -635,12 +624,12 @@ func TestDecryptAll_sweeps_orphan_tmp_files(t *testing.T) {
 	identity := newIdentity(t)
 	tmpDir := t.TempDir()
 
-	// Orphan decrypt temp files (simulating a prior SIGKILL between WriteFile
-	// and Rename), backdated past the sweep's stale threshold.
-	orphan1 := filepath.Join(tmpDir, "app.env.111.1"+tmpSuffix)
+	// Orphan temps a SIGKILLed pass left, one in a subfolder, backdated past
+	// the sweep's age bound.
+	orphan1 := filepath.Join(tmpDir, filesafe.TempName())
 	orphan2 := filepath.Join(tmpDir, "sub")
 	_ = os.MkdirAll(orphan2, 0o755)
-	orphan2File := filepath.Join(orphan2, "db.yaml.99999.2"+tmpSuffix)
+	orphan2File := filepath.Join(orphan2, filesafe.TempName())
 
 	_ = os.WriteFile(orphan1, []byte("LEAKED_SECRET=bad\n"), 0o600)
 	_ = os.WriteFile(orphan2File, []byte("LEAKED_DB=bad\n"), 0o600)
@@ -673,6 +662,28 @@ func TestDecryptAll_sweeps_orphan_tmp_files(t *testing.T) {
 	}
 }
 
+// A filesafe temp is skipped even when --ext matches its name: a concurrent
+// pass's in-flight plaintext temp would otherwise count as stray ciphertext
+// once it holds an age header, and fail this pass.
+func TestDecryptAll_ext_matching_a_filesafe_temp_skips_it(t *testing.T) {
+	identity := newIdentity(t)
+	tmpDir := t.TempDir()
+	temp := writeEncryptedEnv(t, tmpDir, filesafe.TempName(), []byte("KEY=value\n"), identity.Recipient())
+	before, err := os.ReadFile(temp)
+	if err != nil {
+		t.Fatalf("read temp: %v", err)
+	}
+
+	result, err := decryptAll(t.Context(), tmpDir, repoRootName, []age.Identity{identity}, []string{".tmp"})
+	if err != nil {
+		t.Fatalf("decryptAll: %v", err)
+	}
+	if result != (decryptResult{}) {
+		t.Fatalf("decryptAll over a filesafe temp under --ext .tmp = %+v, want all zero", result)
+	}
+	assertSourcePreserved(t, temp, before)
+}
+
 // A source encrypted to the SECOND identity in the key file must decrypt when
 // the file holds both (the key-rotation path), for two classic keys and for a
 // classic key listed before a hybrid one. The keys come back through
@@ -697,7 +708,7 @@ func TestDecryptAll_decrypts_file_encrypted_to_second_identity(t *testing.T) {
 			if err := os.WriteFile(keyPath, []byte(pair.first.String()+"\n"+pair.second.String()+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			loaded, err := loadIdentities(keyPath)
+			loaded, err := loadIdentities(t.Context(), keyPath)
 			if err != nil || len(loaded) != 2 {
 				t.Fatalf("loadIdentities = %d identities, %v; want 2", len(loaded), err)
 			}
@@ -765,10 +776,7 @@ func TestDecryptAll_rerun_is_stable(t *testing.T) {
 	}
 }
 
-// decryptAll counts swept orphans in orphansRemoved and reports the total in
-// its closing debug log; a negative count would mean the counter direction
-// flipped. The sweep-complete log only fires on the no-walk-error path, so
-// this also pins that guard's polarity.
+// decryptAll reports the number of swept orphans in its closing debug log.
 //
 // given one stale orphan tmp file in the tree
 // when decryptAll completes a pass
@@ -777,7 +785,7 @@ func TestDecryptAll_logs_one_orphan_removed(t *testing.T) {
 	identity := newIdentity(t)
 	tmpDir := t.TempDir()
 
-	staleTmp := filepath.Join(tmpDir, "abandoned.env.99999.1"+tmpSuffix)
+	staleTmp := filepath.Join(tmpDir, filesafe.TempName())
 	if err := os.WriteFile(staleTmp, []byte("dead run"), 0o600); err != nil {
 		t.Fatalf("write stale tmp: %v", err)
 	}

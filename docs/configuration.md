@@ -9,7 +9,8 @@ The three settings are in the README's [configuration reference](../README.md#co
 The identity file holds age identities made by `age-keygen`, post-quantum (its default from age v1.4.0) or classic X25519 (`age-keygen -pq=false`, or the default output of `age-keygen` before v1.4.0), one per line, and lines starting with `#` are ignored. SSH keys, plugin identities such as one for a YubiKey, and a passphrase-protected identity file are not read. A file encrypted with a passphrase, using `age -p`, cannot be decrypted, so encrypt each file to your recipients. The `failed to load identities` line names the cause:
 
 - `permission denied`: the container's user cannot read the file.
-- `key file too large`: the file is over 1 MB.
+- `file too large`: the file is over 1 MB.
+- `not a regular file`: `IDENTITY_PATH` names a folder, a named pipe or a device. A link to a regular file is followed, so a Docker or Kubernetes secret mount works.
 - `key file holds no age identity`: the file is empty, or holds only comments and blank lines.
 - `malformed identity`: a line is not an age identity. The line is not shown, because it may hold a key.
 

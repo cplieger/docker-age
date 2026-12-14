@@ -101,7 +101,7 @@ The healthcheck reports only that the waiting container is running and ready for
 
 - `repo root unreadable` after your deploy tool syncs the repository. The tool deleted the checkout folder and cloned it again, and the container still has the deleted folder mounted. Mount the parent folder at `/repo` and set `REPO_ROOT=/repo/<repo-name>`.
 - `stray age ciphertext at a plaintext path`. A file you encrypted still has its plain name. Rename it to `<name>.enc`.
-- `temp create error` with `permission denied`. The container's user cannot write to that folder. Repeat step 6 of the quick start.
+- `write error` with `create temp file: permission denied`. The container's user cannot write to that folder. Repeat step 6 of the quick start.
 - `no matching files found under repo root`. Nothing matched, and the pass still exits 0, so your deploy step goes on. Check `REPO_ROOT`, the `/repo` mount and the `--ext` value.
 
 ## Documentation
