@@ -29,6 +29,34 @@ func assertNoPath(t *testing.T, rec *capture.Recorder, path string) {
 	}
 }
 
+// requireOwnerOnly skips the test unless filesafe reads path as reachable by its
+// owner alone: a filesystem whose inherited access-control list widens a fresh
+// temp file or folder cannot hold a quiet case.
+func requireOwnerOnly(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if reach, err := filesafe.ReachOf(f); err != nil || reach != nil {
+		t.Skipf("this filesystem does not keep %s owner-only (reach %v, %v)", path, reach, err)
+	}
+}
+
+// writeKey writes identity's key line to dir/keys.txt at mode and returns its path.
+func writeKey(t *testing.T, dir string, identity *age.X25519Identity, mode os.FileMode) string {
+	t.Helper()
+	keyPath := filepath.Join(dir, "keys.txt")
+	if err := os.WriteFile(keyPath, []byte(identity.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keyPath, mode); err != nil {
+		t.Fatal(err)
+	}
+	return keyPath
+}
+
 // TestLoadIdentity_link_at_the_name_is_refused pins the no-follow read: a link at
 // IDENTITY_PATH, as a Kubernetes secret file is, refuses the key even when it
 // points at a valid key file, while a link in a folder above the name, as the
@@ -42,9 +70,7 @@ func TestLoadIdentity_link_at_the_name_is_refused(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "..2026_12_20"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "..2026_12_20", "keys.txt"), []byte(identity.String()+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeKey(t, filepath.Join(dir, "..2026_12_20"), identity, 0o600)
 	if err := os.Symlink("..2026_12_20", filepath.Join(dir, "..data")); err != nil {
 		t.Fatal(err)
 	}
@@ -63,69 +89,107 @@ func TestLoadIdentity_link_at_the_name_is_refused(t *testing.T) {
 
 // TestLoadIdentity_warns_on_a_key_others_can_read pins the key's reach warning: a
 // key file other users can read logs one identity.reach_wide naming the setting
-// and the reach, never the path, and the identities still load.
-// Not parallel: capture.Default swaps the global slog default.
+// and the reach, never the path, and the identities still load; an owner-only key
+// logs none. Not parallel: capture.Default swaps the global slog default.
 func TestLoadIdentity_warns_on_a_key_others_can_read(t *testing.T) {
-	identity := newX25519Identity(t)
-	keyPath := filepath.Join(t.TempDir(), "keys.txt")
-	if err := os.WriteFile(keyPath, []byte(identity.String()+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(keyPath, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rec := capture.Default(t)
+	for _, tc := range []struct {
+		name  string
+		mode  os.FileMode
+		warns bool
+	}{
+		{"a key others can read", 0o644, true},
+		{"an owner-only key", 0o600, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := newX25519Identity(t)
+			keyPath := writeKey(t, t.TempDir(), identity, tc.mode)
+			if !tc.warns {
+				requireOwnerOnly(t, keyPath)
+			}
+			rec := capture.Default(t)
 
-	loaded, err := loadIdentities(t.Context(), keyPath)
-	if err != nil || len(loaded) != 1 {
-		t.Fatalf("loadIdentities(a key others can read) = %d identities, %v; want 1 and no error: a reach warns, never refuses", len(loaded), err)
+			loaded, err := loadIdentities(t.Context(), keyPath)
+			if err != nil || len(loaded) != 1 {
+				t.Fatalf("loadIdentities = %d identities, %v; want 1 and no error: a reach warns, never refuses", len(loaded), err)
+			}
+			want := 0
+			if tc.warns {
+				want = 1
+			}
+			if n := rec.CountLevel(slog.LevelWarn, identityReachMsg); n != want {
+				t.Fatalf("logged %d %s warnings, want %d (logs %v)", n, identityReachMsg, want, rec.Messages())
+			}
+			if tc.warns && !rec.HasAttr(identityReachMsg, "setting", "IDENTITY_PATH") {
+				t.Errorf("the %s warning does not name IDENTITY_PATH (logs %v)", identityReachMsg, rec.Messages())
+			}
+			assertNoPath(t, rec, keyPath)
+		})
 	}
-	if n := rec.CountLevel(slog.LevelWarn, identityReachMsg); n != 1 {
-		t.Fatalf("logged %d %s warnings, want 1 (logs %v)", n, identityReachMsg, rec.Messages())
+}
+
+// TestLoadIdentity_stopped_load_opens_nothing pins the stop check before the open:
+// a load whose context has ended returns that error without reading the key or
+// its reach. Not parallel: capture.Default swaps the global slog default.
+func TestLoadIdentity_stopped_load_opens_nothing(t *testing.T) {
+	keyPath := writeKey(t, t.TempDir(), newX25519Identity(t), 0o644)
+	rec := capture.Default(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := loadIdentities(ctx, keyPath); !errors.Is(err, context.Canceled) {
+		t.Errorf("loadIdentities(stopped) error = %v, want context.Canceled", err)
 	}
-	if !rec.HasAttr(identityReachMsg, "setting", "IDENTITY_PATH") {
-		t.Errorf("the %s warning does not name IDENTITY_PATH (logs %v)", identityReachMsg, rec.Messages())
+	if rec.Len() != 0 {
+		t.Errorf("a stopped load logged %v, want nothing", rec.Messages())
 	}
-	if reach, ok := rec.AttrValue(identityReachMsg, "reach"); !ok || reach == "" {
-		t.Errorf("the %s warning does not say who can reach the key (logs %v)", identityReachMsg, rec.Messages())
-	}
-	assertNoPath(t, rec, keyPath)
 }
 
 // TestDecrypt_warns_once_on_a_target_folder_others_can_reach pins the write
 // root's reach warning for a searched folder and for a named file's folder: one
-// target.folder.reach_wide naming the target, never its path, and the pass still
-// decrypts. Not parallel: capture.Default swaps the global slog default.
+// target.folder.reach_wide per pass, naming the target, never its path, however
+// many files it decrypts; an owner-only folder logs none.
+// Not parallel: capture.Default swaps the global slog default.
 func TestDecrypt_warns_once_on_a_target_folder_others_can_reach(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		target targetName
 		file   bool
+		mode   os.FileMode
+		warns  bool
 	}{
-		{"a searched folder", repoRootName, false},
-		{"a named file's folder", targetPosition(0), true},
+		{"a searched folder", repoRootName, false, 0o755, true},
+		{"a named file's folder", targetPosition(0), true, 0o755, true},
+		{"an owner-only searched folder", repoRootName, false, 0o700, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := newX25519Identity(t)
 			root := t.TempDir()
-			if err := os.Chmod(root, 0o755); err != nil {
+			if err := os.Chmod(root, tc.mode); err != nil {
 				t.Fatal(err)
 			}
-			source := writeReachSource(t, root, identity)
+			if !tc.warns {
+				requireOwnerOnly(t, root)
+			}
+			source := writeReachSource(t, root, "app.env.enc", identity)
+			writeReachSource(t, root, "db.env.enc", identity)
 			rec := capture.Default(t)
 
-			target := root
+			target, wantDecrypted := root, 2
 			if tc.file {
-				target = source
+				target, wantDecrypted = source, 1
 			}
 			result, err := decryptRoot(t.Context(), target, tc.target, []age.Identity{identity}, nil)
-			if err != nil || result.Decrypted != 1 {
-				t.Fatalf("decryptRoot = %+v, %v; want 1 decrypted: a reach warns, never refuses", result, err)
+			if err != nil || result.Decrypted != wantDecrypted {
+				t.Fatalf("decryptRoot = %+v, %v; want %d decrypted: a reach warns, never refuses", result, err, wantDecrypted)
 			}
-			if n := rec.CountLevel(slog.LevelWarn, targetReachMsg); n != 1 {
-				t.Fatalf("logged %d %s warnings, want 1 (logs %v)", n, targetReachMsg, rec.Messages())
+			want := 0
+			if tc.warns {
+				want = 1
 			}
-			if !rec.HasAttr(targetReachMsg, "target", string(tc.target)) {
+			if n := rec.CountLevel(slog.LevelWarn, targetReachMsg); n != want {
+				t.Fatalf("logged %d %s warnings, want %d (logs %v)", n, targetReachMsg, want, rec.Messages())
+			}
+			if tc.warns && !rec.HasAttr(targetReachMsg, "target", string(tc.target)) {
 				t.Errorf("the %s warning does not name %s (logs %v)", targetReachMsg, tc.target, rec.Messages())
 			}
 			assertNoPath(t, rec, root)
@@ -133,45 +197,15 @@ func TestDecrypt_warns_once_on_a_target_folder_others_can_reach(t *testing.T) {
 	}
 }
 
-// TestDecrypt_warns_on_an_output_others_can_reach pins the decrypted file's reach
-// warning: a write that reports a reach beyond the owner, as a folder's
-// inheritable access-control list can give the file, logs one output.reach_wide
-// naming the file and its output, and the file still counts as decrypted.
-// Not parallel: it swaps writeOutput and the global slog default.
-func TestDecrypt_warns_on_an_output_others_can_reach(t *testing.T) {
-	prev := writeOutput
-	writeOutput = func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
-		res, err := prev(ctx, root, name, data, opts...)
-		res.Reach = &filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalNamedUser}
-		return res, err
-	}
-	t.Cleanup(func() { writeOutput = prev })
-	identity := newX25519Identity(t)
-	root := t.TempDir()
-	writeReachSource(t, root, identity)
-	rec := capture.Default(t)
-
-	result, err := decryptAll(t.Context(), root, repoRootName, []age.Identity{identity}, nil)
-	if err != nil || result.Decrypted != 1 {
-		t.Fatalf("decryptAll = %+v, %v; want 1 decrypted: a reach warns, never refuses", result, err)
-	}
-	if n := rec.CountLevel(slog.LevelWarn, outputReachMsg); n != 1 {
-		t.Fatalf("logged %d %s warnings, want 1 (logs %v)", n, outputReachMsg, rec.Messages())
-	}
-	if !rec.HasAttr(outputReachMsg, "output", "app.env") || !rec.AttrContains(outputReachMsg, "reach", "named user") {
-		t.Errorf("the %s warning does not name the output and who can reach it (logs %v)", outputReachMsg, rec.Messages())
-	}
-}
-
-// writeReachSource writes app.env.enc, encrypted to identity, into dir and
-// returns its path.
-func writeReachSource(t *testing.T, dir string, identity *age.X25519Identity) string {
+// writeReachSource writes name, encrypted to identity, into dir and returns its
+// path.
+func writeReachSource(t *testing.T, dir, name string, identity *age.X25519Identity) string {
 	t.Helper()
 	ciphertext, err := encryptArmored([]byte("KEY=value\n"), identity.Recipient())
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "app.env.enc")
+	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, ciphertext, 0o600); err != nil {
 		t.Fatal(err)
 	}

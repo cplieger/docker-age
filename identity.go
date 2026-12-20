@@ -16,13 +16,17 @@ import (
 const maxKeyFileSize = 1 << 20
 
 // loadIdentities returns every identity in path for key rotation. The key file
-// is opened without following a link at its name, so the key comes from the
-// file IDENTITY_PATH names and never through a link someone can repoint; a
-// reach beyond its owner is warned, never refused.
+// is opened without following a link at its name (a link in a folder above it,
+// such as a Kubernetes secret's ..data, is followed), and its reach and contents
+// are read through that one handle; a reach beyond its owner is warned, never
+// refused.
 func loadIdentities(ctx context.Context, path string) ([]age.Identity, error) {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve IDENTITY_PATH key file: %w", pathCause(err))
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("read IDENTITY_PATH key file: %w", err)
 	}
 	f, _, err := filesafe.OpenRegularNoFollow(absPath)
 	if err != nil {

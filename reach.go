@@ -7,14 +7,13 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// The warnings for a reach beyond the owner. Who can reach the key file, a
-// target folder or a decrypted file is the operator's call, set by its mode or
-// the access-control list its folder passes on, so each is a warning and never
-// fails the pass.
+// The warnings for a reach beyond the owner, or one that cannot be shown. Who
+// can reach the key file or a target folder is the operator's call, set by its
+// mode or the access-control list its folder passes on, so each is a warning and
+// never fails the pass.
 const (
 	identityReachMsg = "identity.reach_wide"
 	targetReachMsg   = "target.folder.reach_wide"
-	outputReachMsg   = "output.reach_wide"
 )
 
 // reachOrUnproven is who besides its owner can reach the file or folder f is
