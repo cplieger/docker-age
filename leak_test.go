@@ -196,21 +196,23 @@ func TestWriteDecryptedSibling_not_durable_line_names_output_not_root(t *testing
 		t.Fatalf("chmod: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-	logs := captureLogText(t)
+	rec := capture.Default(t)
 
 	if got := writeDecryptedSibling(t.Context(), rootDir, "app.env"+encSuffix, "app.env", []byte("SECRET=plaintext\n")); got != fileDecrypted {
 		t.Fatalf("writeDecryptedSibling = %d, want %d (fileDecrypted)", got, fileDecrypted)
 	}
-	assertNamesSettingNotCanary(t, "log", logs.String(), "write is not durable")
 	// filesafe logs this line through the logger the write passes, which names
 	// the source and the output.
-	var line string
-	for l := range strings.Lines(logs.String()) {
-		if strings.Contains(l, "write is not durable") {
-			line = l
+	if n := rec.CountLevel(slog.LevelWarn, "write is not durable"); n != 1 {
+		t.Fatalf("logged %d not-durable warnings, want 1 (logs %v)", n, rec.Messages())
+	}
+	for _, attr := range [][2]string{{"file", "app.env" + encSuffix}, {"output", "app.env"}} {
+		if !rec.HasAttr("write is not durable", capture.AttrName(attr[0]), attr[1]) {
+			got, _ := rec.AttrValue("write is not durable", capture.AttrName(attr[0]))
+			t.Errorf("the not-durable warning's %s = %q, want %q", attr[0], got, attr[1])
 		}
 	}
-	assertNamesSettingNotCanary(t, "the not-durable line", line, "file=app.env"+encSuffix, "output=app.env")
+	assertNoPath(t, rec, leakCanary)
 }
 
 // pathFailingReaderAt fails each read as a file read through a root does: with

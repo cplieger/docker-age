@@ -77,8 +77,8 @@ func TestWriteDecryptedSibling_canceled_before_rename_skips_and_leaves_no_output
 	assertNoTempDebris(t, tmpDir)
 }
 
-// The plaintext sibling is never group- or world-readable, whatever the
-// source's mode.
+// On a filesystem that stores mode bits, the plaintext sibling is written at
+// 0600, whatever the source's mode.
 func TestWriteDecryptedSibling_success_writes_0600_output(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping on Windows: unix permission bits unreliable")

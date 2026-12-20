@@ -492,7 +492,7 @@ func TestWarnIfNoFilesSeen_warns_only_when_no_files_seen(t *testing.T) {
 		wantWarn bool
 	}{
 		{name: "all zero, no targets, warns about repo root", result: decryptResult{}, targets: nil, wantWarn: true, wantAttr: "target", wantVal: "REPO_ROOT"},
-		{name: "all zero, with targets, warns about the named targets", result: decryptResult{}, targets: []string{"/foo/" + leakCanary}, wantWarn: true, wantAttr: "targets", wantVal: "1"},
+		{name: "all zero, with targets, warns about the named targets", result: decryptResult{}, targets: []string{"/foo/" + leakCanary, "/bar/" + leakCanary}, wantWarn: true, wantAttr: "targets", wantVal: "2"},
 		{name: "decrypted nonzero is silent", result: decryptResult{Decrypted: 1}, wantWarn: false},
 		{name: "failed nonzero is silent", result: decryptResult{Failed: 1}, wantWarn: false},
 		{name: "skipped nonzero is silent", result: decryptResult{Skipped: 1}, wantWarn: false},

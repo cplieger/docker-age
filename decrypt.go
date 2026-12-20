@@ -64,10 +64,10 @@ func detectAgeFormat(b []byte) ageFormat {
 }
 
 // readHeader reads up to the longest recognized age header from the start of
-// r, without moving a file's read offset. Short reads (a file smaller than the
-// armored banner) are not errors: the truncated prefix simply cannot match a
-// header and classifies as notAgeFormat. A failed read returns only its cause,
-// since a file's read error names the file's whole path.
+// r, without moving a file's read offset. A short file is no error: it returns
+// the bytes there are, and detectAgeFormat classifies them. A failed read
+// returns only its cause, since a file's read error names the file's whole
+// path.
 func readHeader(r io.ReaderAt) ([]byte, error) {
 	header := make([]byte, len(armoredHeader))
 	n, err := io.ReadFull(io.NewSectionReader(r, 0, int64(len(header))), header)
@@ -346,9 +346,9 @@ func (w *treeWalk) visit(rel string, d fs.DirEntry, walkErr error) error {
 func (w *treeWalk) checkStray(rel string) {
 	// The sibling Lstat, not the walk's visit order, decides this case: when a
 	// regular "x.env.enc" exists, that source's own decrypt result gates the
-	// pass instead of the stale ciphertext the same pass replaces. Lstat
-	// refuses a symlink source: visit fails non-regular candidates, so they
-	// must not suppress this guard.
+	// pass instead of the stale ciphertext the same pass replaces. Lstat reads
+	// a symlink sibling's own metadata, so IsRegular excludes it: visit fails
+	// non-regular candidates, so they must not suppress this guard.
 	if info, err := w.rootDir.Lstat(rel + encSuffix); err == nil && info.Mode().IsRegular() {
 		slog.Debug("plaintext path has a ciphertext sibling; source outcome will gate the pass", "file", rel)
 		return

@@ -87,13 +87,13 @@ func TestLoadIdentity_link_at_the_name_is_refused(t *testing.T) {
 	}
 }
 
-// assertReach fails unless msg's record carries a reach attribute that names a
-// reach of kind, or says the reach could not be shown.
+// assertReach fails unless msg's record carries a reach attribute that names who
+// can reach an object of kind ("file" or "directory").
 func assertReach(t *testing.T, rec *capture.Recorder, msg capture.Message, kind string) {
 	t.Helper()
 	got, ok := rec.AttrValue(msg, "reach")
-	if !ok || (!strings.HasPrefix(got, kind+" reachable by ") && !strings.HasPrefix(got, "reach unproven")) {
-		t.Errorf("the %s warning's reach = %q (found=%v), want a %s reach or an unproven one", msg, got, ok, kind)
+	if !ok || !strings.HasPrefix(got, kind+" reachable by ") {
+		t.Errorf("the %s warning's reach = %q (found=%v), want who can reach the %s", msg, got, ok, kind)
 	}
 }
 
@@ -140,12 +140,11 @@ func TestLoadIdentity_warns_on_a_key_others_can_read(t *testing.T) {
 	}
 }
 
-// TestLoadIdentity_stopped_load_opens_nothing pins the stop check before the open:
-// a load whose context has ended returns that error without reading the key or
-// its reach. The name is a link, which the open would refuse, so a check moved
-// after the open fails this test. Not parallel: capture.Default swaps the global
-// slog default.
-func TestLoadIdentity_stopped_load_opens_nothing(t *testing.T) {
+// TestLoadIdentity_a_stop_wins_over_the_key_read pins that a load whose context
+// has ended returns the stop's error and logs nothing, even where the read would
+// fail on its own: the name is a link, which the open refuses. Not parallel:
+// capture.Default swaps the global slog default.
+func TestLoadIdentity_a_stop_wins_over_the_key_read(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping on Windows: symlinks require elevated privileges")
 	}
@@ -219,6 +218,70 @@ func TestDecrypt_warns_once_on_a_target_folder_others_can_reach(t *testing.T) {
 				assertReach(t, rec, "target.folder.reach_wide", "directory")
 			}
 			assertNoPath(t, rec, root)
+		})
+	}
+}
+
+// TestRunDecrypt_two_named_files_in_one_folder_warn_once_each pins the wording
+// "once for each target": two named files in one folder others can reach log
+// one target.folder.reach_wide each, by their positions.
+// Not parallel: capture.Default swaps the global slog default.
+func TestRunDecrypt_two_named_files_in_one_folder_warn_once_each(t *testing.T) {
+	identity := newX25519Identity(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config{Mode: modeDecrypt, Targets: []string{
+		writeReachSource(t, dir, "app.env.enc", identity),
+		writeReachSource(t, dir, "db.env.enc", identity),
+	}}
+	rec := capture.Default(t)
+
+	if code := runDecrypt(t.Context(), cfg, []age.Identity{identity}); code != 0 {
+		t.Fatalf("runDecrypt = %d, want 0 (logs %v)", code, rec.Messages())
+	}
+	if n := rec.CountLevel(slog.LevelWarn, "target.folder.reach_wide"); n != 2 {
+		t.Fatalf("logged %d target.folder.reach_wide warnings, want 2 (logs %v)", n, rec.Messages())
+	}
+	for _, name := range []string{"target 1", "target 2"} {
+		if !rec.HasAttr("target.folder.reach_wide", "target", name) {
+			t.Errorf("no target.folder.reach_wide warning names %s (logs %v)", name, rec.Messages())
+		}
+	}
+	assertNoPath(t, rec, dir)
+}
+
+// TestRunDecrypt_empty_pass_names_no_path drives the empty-pass warning through
+// a pass: it names REPO_ROOT, or counts the named targets, and no record logs a
+// searched folder's path.
+// Not parallel: capture.Default swaps the global slog default.
+func TestRunDecrypt_empty_pass_names_no_path(t *testing.T) {
+	empty := func() string {
+		dir := filepath.Join(t.TempDir(), leakCanary)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	for _, tc := range []struct {
+		name      string
+		cfg       *config
+		attr, val string
+	}{
+		{"REPO_ROOT", &config{Mode: modeDecrypt, RepoRoot: empty(), Extensions: []string{".env"}}, "target", "REPO_ROOT"},
+		{"two named targets", &config{Mode: modeDecrypt, Targets: []string{empty(), empty()}}, "targets", "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := capture.Default(t)
+			if code := runDecrypt(t.Context(), tc.cfg, []age.Identity{newIdentity(t)}); code != 0 {
+				t.Fatalf("runDecrypt(empty pass) = %d, want 0 (logs %v)", code, rec.Messages())
+			}
+			if !rec.HasAttr("no matching files found", capture.AttrName(tc.attr), tc.val) {
+				got, _ := rec.AttrValue("no matching files found", capture.AttrName(tc.attr))
+				t.Errorf("the empty-pass warning's %s = %q, want %q (logs %v)", tc.attr, got, tc.val, rec.Messages())
+			}
+			assertNoPath(t, rec, leakCanary)
 		})
 	}
 }
