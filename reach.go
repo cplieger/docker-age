@@ -27,7 +27,8 @@ func reachOrUnproven(f *os.File) *filesafe.Reach {
 }
 
 // warnTargetReach logs targetReachMsg once when principals besides its owner
-// can reach the folder root is open on, naming the target, never its path.
+// can reach the folder root is open on, or that reach cannot be shown, naming
+// the target, never its path.
 func warnTargetReach(root *os.Root, name targetName) {
 	reach := &filesafe.Reach{Kind: filesafe.ReachUnproven}
 	if dir, err := root.Open("."); err == nil {

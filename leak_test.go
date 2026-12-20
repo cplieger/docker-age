@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"filippo.io/age"
@@ -198,7 +201,32 @@ func TestWriteDecryptedSibling_not_durable_line_names_output_not_root(t *testing
 	if got := writeDecryptedSibling(t.Context(), rootDir, "app.env"+encSuffix, "app.env", []byte("SECRET=plaintext\n")); got != fileDecrypted {
 		t.Fatalf("writeDecryptedSibling = %d, want %d (fileDecrypted)", got, fileDecrypted)
 	}
-	assertNamesSettingNotCanary(t, "log", logs.String(), "write is not durable", "app.env")
+	assertNamesSettingNotCanary(t, "log", logs.String(), "write is not durable")
+	// filesafe logs this line through the logger the write passes, which names
+	// the source and the output.
+	var line string
+	for l := range strings.Lines(logs.String()) {
+		if strings.Contains(l, "write is not durable") {
+			line = l
+		}
+	}
+	assertNamesSettingNotCanary(t, "the not-durable line", line, "file=app.env"+encSuffix, "output=app.env")
+}
+
+// pathFailingReaderAt fails each read as a file read through a root does: with
+// a path error naming the file's whole path.
+type pathFailingReaderAt struct{ path string }
+
+func (r pathFailingReaderAt) ReadAt([]byte, int64) (int, error) {
+	return 0, &fs.PathError{Op: "read", Path: r.path, Err: syscall.EIO}
+}
+
+func TestReadHeader_failure_returns_the_cause_not_the_path(t *testing.T) {
+	_, err := readHeader(pathFailingReaderAt{path: filepath.Join("/srv", leakCanary, "app.env.enc")})
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("readHeader(failing read) error = %v, want EIO", err)
+	}
+	assertNamesSettingNotCanary(t, "error", err.Error(), syscall.EIO.Error())
 }
 
 func TestParseConfig_rejected_argument_names_position_not_value(t *testing.T) {

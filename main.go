@@ -139,7 +139,7 @@ func runDecrypt(ctx context.Context, cfg *config, identities []age.Identity) int
 		return 1
 	}
 	logDecryptResult(ctx, slog.LevelInfo, "decryption complete", totalResult)
-	warnIfNoFilesSeen(totalResult, cfg.RepoRoot, cfg.Targets)
+	warnIfNoFilesSeen(totalResult, cfg.Targets)
 	return 0
 }
 
@@ -227,7 +227,10 @@ func logDecryptResult(ctx context.Context, level slog.Level, msg string, result 
 		"skipped", result.Skipped, "walk_errors", result.WalkErrors)
 }
 
-func warnIfNoFilesSeen(result decryptResult, repoRoot string, targets []string) {
+// warnIfNoFilesSeen warns about a pass that found nothing to do, naming what
+// it searched by its setting or by the number of named targets, never by a
+// path.
+func warnIfNoFilesSeen(result decryptResult, targets []string) {
 	// Walk errors already explain the empty pass and fail it independently, so
 	// the mount/path hint would only mislead there.
 	if result.Decrypted != 0 || result.Failed != 0 || result.Skipped != 0 || result.WalkErrors != 0 {
@@ -235,9 +238,9 @@ func warnIfNoFilesSeen(result decryptResult, repoRoot string, targets []string) 
 	}
 	if len(targets) == 0 {
 		slog.Warn("no matching files found under repo root; check REPO_ROOT and the mount",
-			"repo_root", repoRoot)
+			"target", repoRootName)
 		return
 	}
 	slog.Warn("no matching files found under the named target(s); check the path and --ext",
-		"targets", targets)
+		"targets", len(targets))
 }

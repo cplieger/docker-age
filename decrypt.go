@@ -63,14 +63,16 @@ func detectAgeFormat(b []byte) ageFormat {
 	}
 }
 
-// readHeader reads up to the longest recognized age header from r. Short
-// reads (EOF on a file smaller than the armored banner) are not errors: the
-// truncated prefix simply cannot match a header and classifies as notAgeFormat.
-func readHeader(r io.Reader) ([]byte, error) {
+// readHeader reads up to the longest recognized age header from the start of
+// r, without moving a file's read offset. Short reads (a file smaller than the
+// armored banner) are not errors: the truncated prefix simply cannot match a
+// header and classifies as notAgeFormat. A failed read returns only its cause,
+// since a file's read error names the file's whole path.
+func readHeader(r io.ReaderAt) ([]byte, error) {
 	header := make([]byte, len(armoredHeader))
-	n, err := io.ReadFull(r, header)
+	n, err := io.ReadFull(io.NewSectionReader(r, 0, int64(len(header))), header)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return nil, err
+		return nil, pathCause(err)
 	}
 	return header[:n], nil
 }
@@ -156,7 +158,8 @@ func decryptFile(ctx context.Context, rootDir *os.Root, rel string, identities [
 	}
 	defer func() { _ = f.Close() }()
 
-	// Reject non-age .enc sources before reading the full file.
+	// Reject non-age .enc sources before reading the full file. The header read
+	// leaves the offset at 0, so the bounded read below starts at the first byte.
 	header, err := readHeader(f)
 	if err != nil {
 		slog.Warn("read error", "file", rel, "error", err)
@@ -168,10 +171,6 @@ func decryptFile(ctx context.Context, rootDir *os.Root, rel string, identities [
 		return fileFailed
 	}
 
-	if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
-		slog.Warn("read error", "file", rel, "error", seekErr)
-		return fileFailed
-	}
 	data, err := filesafe.ReadBoundedFile(ctx, f, maxEncryptedSize)
 	if tooLarge, ok := errors.AsType[*filesafe.FileTooLargeError](err); ok {
 		slog.Warn("file exceeds max encrypted-input size, treating as failure", "file", rel, "size", tooLarge.Size, "limit", maxEncryptedSize)

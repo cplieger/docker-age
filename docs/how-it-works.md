@@ -23,7 +23,7 @@ Running a pass again gives the same result. Each pass reads the unchanged `.enc`
 
 ## Writing a plain file
 
-docker-age writes each plaintext to a new file in the same folder, with a random name of the form `.atomicfile-<digits>.tmp` and mode 0600. It checks that the file kept mode 0600 and flushes it to disk. It then renames it over `<name>` and flushes the folder, so the new `<name>` survives a power loss. An app reading `<name>` sees the old contents or the new ones, never half a file.
+docker-age writes each plaintext to a new file in the same folder, with a random name of the form `.atomicfile-<digits>.tmp`, asking for mode 0600 and dropping the access-control entries the folder passes on. When the filesystem does not keep that mode, or a wider entry stays, the write logs `filesafe: private file is not shown owner-only` and goes on. It flushes the file to disk. It then renames it over `<name>` and flushes the folder, so the new `<name>` survives a power loss. An app reading `<name>` sees the old contents or the new ones, never half a file.
 
 When the folder cannot be flushed, the pass logs `write is not durable` and still counts the file as decrypted. A failed write leaves `<name>` as it was, removes the temporary file and logs `write error`. A link, folder or other special file at `<name>` is never replaced, so the file fails.
 

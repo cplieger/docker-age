@@ -87,6 +87,16 @@ func TestLoadIdentity_link_at_the_name_is_refused(t *testing.T) {
 	}
 }
 
+// assertReach fails unless msg's record carries a reach attribute that names a
+// reach of kind, or says the reach could not be shown.
+func assertReach(t *testing.T, rec *capture.Recorder, msg capture.Message, kind string) {
+	t.Helper()
+	got, ok := rec.AttrValue(msg, "reach")
+	if !ok || (!strings.HasPrefix(got, kind+" reachable by ") && !strings.HasPrefix(got, "reach unproven")) {
+		t.Errorf("the %s warning's reach = %q (found=%v), want a %s reach or an unproven one", msg, got, ok, kind)
+	}
+}
+
 // TestLoadIdentity_warns_on_a_key_others_can_read pins the key's reach warning: a
 // key file other users can read logs one identity.reach_wide naming the setting
 // and the reach, never the path, and the identities still load; an owner-only key
@@ -116,11 +126,14 @@ func TestLoadIdentity_warns_on_a_key_others_can_read(t *testing.T) {
 			if tc.warns {
 				want = 1
 			}
-			if n := rec.CountLevel(slog.LevelWarn, identityReachMsg); n != want {
-				t.Fatalf("logged %d %s warnings, want %d (logs %v)", n, identityReachMsg, want, rec.Messages())
+			if n := rec.CountLevel(slog.LevelWarn, "identity.reach_wide"); n != want {
+				t.Fatalf("logged %d identity.reach_wide warnings, want %d (logs %v)", n, want, rec.Messages())
 			}
-			if tc.warns && !rec.HasAttr(identityReachMsg, "setting", "IDENTITY_PATH") {
-				t.Errorf("the %s warning does not name IDENTITY_PATH (logs %v)", identityReachMsg, rec.Messages())
+			if tc.warns {
+				if !rec.HasAttr("identity.reach_wide", "setting", "IDENTITY_PATH") {
+					t.Errorf("the identity.reach_wide warning does not name IDENTITY_PATH (logs %v)", rec.Messages())
+				}
+				assertReach(t, rec, "identity.reach_wide", "file")
 			}
 			assertNoPath(t, rec, keyPath)
 		})
@@ -129,9 +142,19 @@ func TestLoadIdentity_warns_on_a_key_others_can_read(t *testing.T) {
 
 // TestLoadIdentity_stopped_load_opens_nothing pins the stop check before the open:
 // a load whose context has ended returns that error without reading the key or
-// its reach. Not parallel: capture.Default swaps the global slog default.
+// its reach. The name is a link, which the open would refuse, so a check moved
+// after the open fails this test. Not parallel: capture.Default swaps the global
+// slog default.
 func TestLoadIdentity_stopped_load_opens_nothing(t *testing.T) {
-	keyPath := writeKey(t, t.TempDir(), newX25519Identity(t), 0o644)
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping on Windows: symlinks require elevated privileges")
+	}
+	dir := t.TempDir()
+	writeKey(t, dir, newX25519Identity(t), 0o644)
+	keyPath := filepath.Join(dir, "link.txt")
+	if err := os.Symlink("keys.txt", keyPath); err != nil {
+		t.Fatal(err)
+	}
 	rec := capture.Default(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -146,8 +169,8 @@ func TestLoadIdentity_stopped_load_opens_nothing(t *testing.T) {
 
 // TestDecrypt_warns_once_on_a_target_folder_others_can_reach pins the write
 // root's reach warning for a searched folder and for a named file's folder: one
-// target.folder.reach_wide per pass, naming the target, never its path, however
-// many files it decrypts; an owner-only folder logs none.
+// target.folder.reach_wide per target, naming it and the reach, never its path,
+// however many files it decrypts; an owner-only folder logs none.
 // Not parallel: capture.Default swaps the global slog default.
 func TestDecrypt_warns_once_on_a_target_folder_others_can_reach(t *testing.T) {
 	for _, tc := range []struct {
@@ -186,11 +209,14 @@ func TestDecrypt_warns_once_on_a_target_folder_others_can_reach(t *testing.T) {
 			if tc.warns {
 				want = 1
 			}
-			if n := rec.CountLevel(slog.LevelWarn, targetReachMsg); n != want {
-				t.Fatalf("logged %d %s warnings, want %d (logs %v)", n, targetReachMsg, want, rec.Messages())
+			if n := rec.CountLevel(slog.LevelWarn, "target.folder.reach_wide"); n != want {
+				t.Fatalf("logged %d target.folder.reach_wide warnings, want %d (logs %v)", n, want, rec.Messages())
 			}
-			if tc.warns && !rec.HasAttr(targetReachMsg, "target", string(tc.target)) {
-				t.Errorf("the %s warning does not name %s (logs %v)", targetReachMsg, tc.target, rec.Messages())
+			if tc.warns {
+				if !rec.HasAttr("target.folder.reach_wide", "target", string(tc.target)) {
+					t.Errorf("the target.folder.reach_wide warning does not name %s (logs %v)", tc.target, rec.Messages())
+				}
+				assertReach(t, rec, "target.folder.reach_wide", "directory")
 			}
 			assertNoPath(t, rec, root)
 		})
