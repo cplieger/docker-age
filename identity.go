@@ -25,8 +25,8 @@ func loadIdentities(ctx context.Context, path string) ([]age.Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve IDENTITY_PATH key file: %w", pathCause(err))
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("read IDENTITY_PATH key file: %w", err)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, fmt.Errorf("read IDENTITY_PATH key file: %w", ctxErr)
 	}
 	f, _, err := filesafe.OpenRegularNoFollow(absPath)
 	if err != nil {
