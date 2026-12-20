@@ -10,7 +10,8 @@ The identity file holds age identities made by `age-keygen`, post-quantum (its d
 
 - `permission denied`: the container's user cannot read the file.
 - `file too large`: the file is over 1 MB.
-- `not a regular file`: `IDENTITY_PATH` names a folder, a named pipe or a device. A link to a regular file is followed, so a Docker or Kubernetes secret mount works.
+- `not a regular file`: `IDENTITY_PATH` names a folder, a named pipe or a device.
+- `target is a symlink`: `IDENTITY_PATH` names a link. docker-age reads the key only from the file the setting names, so a link someone could repoint is refused. A Docker secret mount is a regular file and works. A Kubernetes secret file is a link into the secret's `..data` folder: mount the key with `subPath`, or set `IDENTITY_PATH` to the file under `..data`, such as `/etc/age/..data/keys.txt`.
 - `key file holds no age identity`: the file is empty, or holds only comments and blank lines.
 - `malformed identity`: a line is not an age identity. The line is not shown, because it may hold a key.
 

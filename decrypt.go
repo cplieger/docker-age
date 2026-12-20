@@ -224,11 +224,15 @@ func sniffAgeFormat(rootDir *os.Root, rel string) (ageFormat, error) {
 	return detectAgeFormat(header), nil
 }
 
+// writeOutput publishes a decrypted file. A seam, so a test can report the
+// reach a folder's access-control list would give the file.
+var writeOutput = filesafe.WriteFileInRoot
+
 // writeDecryptedSibling publishes cleartext at outRel (the source path minus
 // .enc) atomically as a 0600 file. The ciphertext source is never opened for
 // write.
 func writeDecryptedSibling(ctx context.Context, rootDir *os.Root, rel, outRel string, cleartext []byte) fileStatus {
-	_, err := filesafe.WriteFileInRoot(ctx, rootDir, outRel, cleartext, filesafe.WithMode(0o600))
+	res, err := writeOutput(ctx, rootDir, outRel, cleartext, filesafe.WithMode(0o600))
 	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
 		// filesafe refuses a done ctx only before the rename, so nothing was
 		// published; runDecrypt's post-loop ctx guard fails the pass.
@@ -238,6 +242,9 @@ func writeDecryptedSibling(ctx context.Context, rootDir *os.Root, rel, outRel st
 	if err != nil {
 		slog.Warn("write error", "file", rel, "output", outRel, "error", err)
 		return fileFailed
+	}
+	if res.Reach != nil {
+		slog.Warn(outputReachMsg, "file", rel, "output", outRel, "reach", res.Reach.String())
 	}
 	slog.Info("decrypted", "file", rel, "output", outRel)
 	return fileDecrypted
@@ -377,6 +384,7 @@ func decryptAll(ctx context.Context, root string, name targetName, identities []
 		return decryptResult{}, fmt.Errorf("open %s: %w", name, cause)
 	}
 	defer func() { _ = rootDir.Close() }()
+	warnTargetReach(rootDir, name)
 
 	w := &treeWalk{
 		ctx:        ctx,

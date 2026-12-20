@@ -11,12 +11,15 @@ docker-age fails closed. Each of these fails the pass with a non-zero exit, so t
 - A link or other special file at a plain file's name, when `--ext` matches that name or a `<name>.enc` file beside it is decrypted.
 - Encrypted text at a plain file's name, when `--ext` matches that name and no regular `<name>.enc` file sits beside it. With that file beside it, the result of decrypting `<name>.enc` decides instead.
 - A source path that is replaced by a different file while docker-age opens it.
+- An identity file that is a link. `IDENTITY_PATH` must name the key file itself.
 
-docker-age reads each encrypted file, and writes, checks and replaces each plain file, through a handle on the folder being searched. A path cannot lead outside that folder, and a link cannot pull a file in from elsewhere. The identity file is opened read-only, without waiting on a named pipe, and an identity that fails to parse is reported without its contents. Each plaintext is created with mode 0600, owned by the container's user, and checked again before it replaces the old file.
+docker-age reads each encrypted file, and writes, checks and replaces each plain file, through a handle on the folder being searched. A path cannot lead outside that folder, and a link cannot pull a file in from elsewhere. The identity file is opened read-only, without following a link at its name and without waiting on a named pipe, and an identity that fails to parse is reported without its contents. Each plaintext is created with mode 0600, owned by the container's user, and checked again before it replaces the old file.
 
 ## What it leaves to you
 
 docker-age expects a stable checkout while a pass runs. It handles several of its own passes at once. It does not defend against another program that renames, links or replaces files during a pass. Give no untrusted program write access to the mounted checkout. A stop signal during a pass makes the command fail, and one file can still be written after the last check, as [How docker-age works](how-it-works.md#stopping-a-pass) explains.
+
+Who else can reach your key file, the folders you decrypt into and the decrypted files is yours to decide, so docker-age warns and goes on. A pass logs `identity.reach_wide` when users or groups besides the key file's owner can read it, `target.folder.reach_wide` once for each target folder others can reach, and `output.reach_wide` for a decrypted file that its folder's access-control list opens to others. Each line names the setting, the target or the file and who can reach it. Keep the key at mode 0600, in a folder only its owner can enter.
 
 The decrypted files stay on the server's disk at mode 0600 between deploys. Deleting a `.enc` file leaves the plain file an earlier pass wrote, so delete it yourself when you retire a secret.
 

@@ -217,6 +217,7 @@ func decryptSingleFile(ctx context.Context, path string, name targetName, identi
 		return fileFailed
 	}
 	defer func() { _ = rootDir.Close() }()
+	warnTargetReach(rootDir, name)
 	return decryptFile(ctx, rootDir, filepath.Base(path), identities)
 }
 

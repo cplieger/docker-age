@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 
 	"filippo.io/age"
@@ -14,13 +15,24 @@ import (
 // maxKeyFileSize bounds the identity file read.
 const maxKeyFileSize = 1 << 20
 
-// loadIdentities returns every identity in path for key rotation.
+// loadIdentities returns every identity in path for key rotation. The key file
+// is opened without following a link at its name, so the key comes from the
+// file IDENTITY_PATH names and never through a link someone can repoint; a
+// reach beyond its owner is warned, never refused.
 func loadIdentities(ctx context.Context, path string) ([]age.Identity, error) {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve IDENTITY_PATH key file: %w", pathCause(err))
 	}
-	data, err := filesafe.ReadBounded(ctx, absPath, maxKeyFileSize)
+	f, _, err := filesafe.OpenRegularNoFollow(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("read IDENTITY_PATH key file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	if reach := reachOrUnproven(f); reach != nil {
+		slog.Warn(identityReachMsg, "setting", "IDENTITY_PATH", "reach", reach.String())
+	}
+	data, err := filesafe.ReadBoundedFile(ctx, f, maxKeyFileSize)
 	if err != nil {
 		return nil, fmt.Errorf("read IDENTITY_PATH key file: %w", err)
 	}
