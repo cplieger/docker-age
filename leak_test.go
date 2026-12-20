@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"filippo.io/age"
@@ -193,12 +196,39 @@ func TestWriteDecryptedSibling_not_durable_line_names_output_not_root(t *testing
 		t.Fatalf("chmod: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-	logs := captureLogText(t)
+	rec := capture.Default(t)
 
 	if got := writeDecryptedSibling(t.Context(), rootDir, "app.env"+encSuffix, "app.env", []byte("SECRET=plaintext\n")); got != fileDecrypted {
 		t.Fatalf("writeDecryptedSibling = %d, want %d (fileDecrypted)", got, fileDecrypted)
 	}
-	assertNamesSettingNotCanary(t, "log", logs.String(), "write is not durable", "app.env")
+	// filesafe logs this line through the logger the write passes, which names
+	// the source and the output.
+	if n := rec.CountLevel(slog.LevelWarn, "write is not durable"); n != 1 {
+		t.Fatalf("logged %d not-durable warnings, want 1 (logs %v)", n, rec.Messages())
+	}
+	for _, attr := range [][2]string{{"file", "app.env" + encSuffix}, {"output", "app.env"}} {
+		if !rec.HasAttr("write is not durable", capture.AttrName(attr[0]), attr[1]) {
+			got, _ := rec.AttrValue("write is not durable", capture.AttrName(attr[0]))
+			t.Errorf("the not-durable warning's %s = %q, want %q", attr[0], got, attr[1])
+		}
+	}
+	assertNoPath(t, rec, leakCanary)
+}
+
+// pathFailingReaderAt fails each read as a file read through a root does: with
+// a path error naming the file's whole path.
+type pathFailingReaderAt struct{ path string }
+
+func (r pathFailingReaderAt) ReadAt([]byte, int64) (int, error) {
+	return 0, &fs.PathError{Op: "read", Path: r.path, Err: syscall.EIO}
+}
+
+func TestReadHeader_failure_returns_the_cause_not_the_path(t *testing.T) {
+	_, err := readHeader(pathFailingReaderAt{path: filepath.Join("/srv", leakCanary, "app.env.enc")})
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("readHeader(failing read) error = %v, want EIO", err)
+	}
+	assertNamesSettingNotCanary(t, "error", err.Error(), syscall.EIO.Error())
 }
 
 func TestParseConfig_rejected_argument_names_position_not_value(t *testing.T) {

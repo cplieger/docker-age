@@ -87,6 +87,16 @@ func TestLoadIdentity_link_at_the_name_is_refused(t *testing.T) {
 	}
 }
 
+// assertReach fails unless msg's record carries a reach attribute that names who
+// can reach an object of kind ("file" or "directory").
+func assertReach(t *testing.T, rec *capture.Recorder, msg capture.Message, kind string) {
+	t.Helper()
+	got, ok := rec.AttrValue(msg, "reach")
+	if !ok || !strings.HasPrefix(got, kind+" reachable by ") {
+		t.Errorf("the %s warning's reach = %q (found=%v), want who can reach the %s", msg, got, ok, kind)
+	}
+}
+
 // TestLoadIdentity_warns_on_a_key_others_can_read pins the key's reach warning: a
 // key file other users can read logs one identity.reach_wide naming the setting
 // and the reach, never the path, and the identities still load; an owner-only key
@@ -116,22 +126,34 @@ func TestLoadIdentity_warns_on_a_key_others_can_read(t *testing.T) {
 			if tc.warns {
 				want = 1
 			}
-			if n := rec.CountLevel(slog.LevelWarn, identityReachMsg); n != want {
-				t.Fatalf("logged %d %s warnings, want %d (logs %v)", n, identityReachMsg, want, rec.Messages())
+			if n := rec.CountLevel(slog.LevelWarn, "identity.reach_wide"); n != want {
+				t.Fatalf("logged %d identity.reach_wide warnings, want %d (logs %v)", n, want, rec.Messages())
 			}
-			if tc.warns && !rec.HasAttr(identityReachMsg, "setting", "IDENTITY_PATH") {
-				t.Errorf("the %s warning does not name IDENTITY_PATH (logs %v)", identityReachMsg, rec.Messages())
+			if tc.warns {
+				if !rec.HasAttr("identity.reach_wide", "setting", "IDENTITY_PATH") {
+					t.Errorf("the identity.reach_wide warning does not name IDENTITY_PATH (logs %v)", rec.Messages())
+				}
+				assertReach(t, rec, "identity.reach_wide", "file")
 			}
 			assertNoPath(t, rec, keyPath)
 		})
 	}
 }
 
-// TestLoadIdentity_stopped_load_opens_nothing pins the stop check before the open:
-// a load whose context has ended returns that error without reading the key or
-// its reach. Not parallel: capture.Default swaps the global slog default.
-func TestLoadIdentity_stopped_load_opens_nothing(t *testing.T) {
-	keyPath := writeKey(t, t.TempDir(), newX25519Identity(t), 0o644)
+// TestLoadIdentity_a_stop_wins_over_the_key_read pins that a load whose context
+// has ended returns the stop's error and logs nothing, even where the read would
+// fail on its own: the name is a link, which the open refuses. Not parallel:
+// capture.Default swaps the global slog default.
+func TestLoadIdentity_a_stop_wins_over_the_key_read(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping on Windows: symlinks require elevated privileges")
+	}
+	dir := t.TempDir()
+	writeKey(t, dir, newX25519Identity(t), 0o644)
+	keyPath := filepath.Join(dir, "link.txt")
+	if err := os.Symlink("keys.txt", keyPath); err != nil {
+		t.Fatal(err)
+	}
 	rec := capture.Default(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -146,8 +168,8 @@ func TestLoadIdentity_stopped_load_opens_nothing(t *testing.T) {
 
 // TestDecrypt_warns_once_on_a_target_folder_others_can_reach pins the write
 // root's reach warning for a searched folder and for a named file's folder: one
-// target.folder.reach_wide per pass, naming the target, never its path, however
-// many files it decrypts; an owner-only folder logs none.
+// target.folder.reach_wide per target, naming it and the reach, never its path,
+// however many files it decrypts; an owner-only folder logs none.
 // Not parallel: capture.Default swaps the global slog default.
 func TestDecrypt_warns_once_on_a_target_folder_others_can_reach(t *testing.T) {
 	for _, tc := range []struct {
@@ -186,13 +208,80 @@ func TestDecrypt_warns_once_on_a_target_folder_others_can_reach(t *testing.T) {
 			if tc.warns {
 				want = 1
 			}
-			if n := rec.CountLevel(slog.LevelWarn, targetReachMsg); n != want {
-				t.Fatalf("logged %d %s warnings, want %d (logs %v)", n, targetReachMsg, want, rec.Messages())
+			if n := rec.CountLevel(slog.LevelWarn, "target.folder.reach_wide"); n != want {
+				t.Fatalf("logged %d target.folder.reach_wide warnings, want %d (logs %v)", n, want, rec.Messages())
 			}
-			if tc.warns && !rec.HasAttr(targetReachMsg, "target", string(tc.target)) {
-				t.Errorf("the %s warning does not name %s (logs %v)", targetReachMsg, tc.target, rec.Messages())
+			if tc.warns {
+				if !rec.HasAttr("target.folder.reach_wide", "target", string(tc.target)) {
+					t.Errorf("the target.folder.reach_wide warning does not name %s (logs %v)", tc.target, rec.Messages())
+				}
+				assertReach(t, rec, "target.folder.reach_wide", "directory")
 			}
 			assertNoPath(t, rec, root)
+		})
+	}
+}
+
+// TestRunDecrypt_two_named_files_in_one_folder_warn_once_each pins the wording
+// "once for each target": two named files in one folder others can reach log
+// one target.folder.reach_wide each, by their positions.
+// Not parallel: capture.Default swaps the global slog default.
+func TestRunDecrypt_two_named_files_in_one_folder_warn_once_each(t *testing.T) {
+	identity := newX25519Identity(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config{Mode: modeDecrypt, Targets: []string{
+		writeReachSource(t, dir, "app.env.enc", identity),
+		writeReachSource(t, dir, "db.env.enc", identity),
+	}}
+	rec := capture.Default(t)
+
+	if code := runDecrypt(t.Context(), cfg, []age.Identity{identity}); code != 0 {
+		t.Fatalf("runDecrypt = %d, want 0 (logs %v)", code, rec.Messages())
+	}
+	if n := rec.CountLevel(slog.LevelWarn, "target.folder.reach_wide"); n != 2 {
+		t.Fatalf("logged %d target.folder.reach_wide warnings, want 2 (logs %v)", n, rec.Messages())
+	}
+	for _, name := range []string{"target 1", "target 2"} {
+		if !rec.HasAttr("target.folder.reach_wide", "target", name) {
+			t.Errorf("no target.folder.reach_wide warning names %s (logs %v)", name, rec.Messages())
+		}
+	}
+	assertNoPath(t, rec, dir)
+}
+
+// TestRunDecrypt_empty_pass_names_no_path drives the empty-pass warning through
+// a pass: it names REPO_ROOT, or counts the named targets, and no record logs a
+// searched folder's path.
+// Not parallel: capture.Default swaps the global slog default.
+func TestRunDecrypt_empty_pass_names_no_path(t *testing.T) {
+	empty := func() string {
+		dir := filepath.Join(t.TempDir(), leakCanary)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	for _, tc := range []struct {
+		name      string
+		cfg       *config
+		attr, val string
+	}{
+		{"REPO_ROOT", &config{Mode: modeDecrypt, RepoRoot: empty(), Extensions: []string{".env"}}, "target", "REPO_ROOT"},
+		{"two named targets", &config{Mode: modeDecrypt, Targets: []string{empty(), empty()}}, "targets", "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := capture.Default(t)
+			if code := runDecrypt(t.Context(), tc.cfg, []age.Identity{newIdentity(t)}); code != 0 {
+				t.Fatalf("runDecrypt(empty pass) = %d, want 0 (logs %v)", code, rec.Messages())
+			}
+			if !rec.HasAttr("no matching files found", capture.AttrName(tc.attr), tc.val) {
+				got, _ := rec.AttrValue("no matching files found", capture.AttrName(tc.attr))
+				t.Errorf("the empty-pass warning's %s = %q, want %q (logs %v)", tc.attr, got, tc.val, rec.Messages())
+			}
+			assertNoPath(t, rec, leakCanary)
 		})
 	}
 }

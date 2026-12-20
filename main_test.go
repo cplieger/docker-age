@@ -488,11 +488,11 @@ func TestWarnIfNoFilesSeen_warns_only_when_no_files_seen(t *testing.T) {
 		result   decryptResult
 		targets  []string
 		wantAttr capture.AttrName // the attr key distinguishing the repo-root vs named-target warning
-		wantVal  string           // its rendered value (the repo root, or the fmt-rendered target list)
+		wantVal  string           // its rendered value (the setting, or the number of named targets)
 		wantWarn bool
 	}{
-		{name: "all zero, no targets, warns about repo root", result: decryptResult{}, targets: nil, wantWarn: true, wantAttr: "repo_root", wantVal: "/repo/app"},
-		{name: "all zero, with targets, warns about the named targets", result: decryptResult{}, targets: []string{"/foo/bar"}, wantWarn: true, wantAttr: "targets", wantVal: "[/foo/bar]"},
+		{name: "all zero, no targets, warns about repo root", result: decryptResult{}, targets: nil, wantWarn: true, wantAttr: "target", wantVal: "REPO_ROOT"},
+		{name: "all zero, with targets, warns about the named targets", result: decryptResult{}, targets: []string{"/foo/" + leakCanary, "/bar/" + leakCanary}, wantWarn: true, wantAttr: "targets", wantVal: "2"},
 		{name: "decrypted nonzero is silent", result: decryptResult{Decrypted: 1}, wantWarn: false},
 		{name: "failed nonzero is silent", result: decryptResult{Failed: 1}, wantWarn: false},
 		{name: "skipped nonzero is silent", result: decryptResult{Skipped: 1}, wantWarn: false},
@@ -502,7 +502,7 @@ func TestWarnIfNoFilesSeen_warns_only_when_no_files_seen(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Not parallel: capture.Default swaps the global slog default.
 			rec := capture.Default(t)
-			warnIfNoFilesSeen(tt.result, "/repo/app", tt.targets)
+			warnIfNoFilesSeen(tt.result, tt.targets)
 			gotWarn := rec.Contains("no matching files found")
 			if gotWarn != tt.wantWarn {
 				t.Errorf("warnIfNoFilesSeen(%+v, targets=%v) warn=%v, want %v (messages=%v)", tt.result, tt.targets, gotWarn, tt.wantWarn, rec.Messages())
@@ -520,6 +520,7 @@ func TestWarnIfNoFilesSeen_warns_only_when_no_files_seen(t *testing.T) {
 				got, ok := rec.AttrValue("no matching files found", tt.wantAttr)
 				t.Errorf("warn record %s = %q (found=%v), want %q", tt.wantAttr, got, ok, tt.wantVal)
 			}
+			assertNoPath(t, rec, leakCanary)
 		})
 	}
 }
