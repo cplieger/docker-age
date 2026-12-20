@@ -58,12 +58,12 @@ func parseConfig() (config, error) {
 		}
 	}
 
-	keyFile, err := envx.Require("IDENTITY_PATH")
+	keyFile, err := envx.Require(envx.K("IDENTITY_PATH"))
 	if err != nil {
 		return config{}, err
 	}
 
-	repoRoot := cmp.Or(envx.String("REPO_ROOT"), "/repo")
+	repoRoot := cmp.Or(envx.String(envx.K("REPO_ROOT")), "/repo")
 
 	return config{
 		KeyFile:    keyFile,

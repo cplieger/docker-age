@@ -41,7 +41,7 @@ func main() {
 
 // setupLogging installs the default logger on out at LOG_LEVEL.
 func setupLogging(out io.Writer) {
-	rawLevel := envx.String("LOG_LEVEL")
+	rawLevel := envx.String(envx.K("LOG_LEVEL"))
 	lvl, ok := slogx.ParseLevel(rawLevel, slog.LevelInfo)
 	slogx.Setup(slogx.Options{Level: lvl, Output: out})
 	if !ok {
