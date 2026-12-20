@@ -225,10 +225,12 @@ func sniffAgeFormat(rootDir *os.Root, rel string) (ageFormat, error) {
 }
 
 // writeDecryptedSibling publishes cleartext at outRel (the source path minus
-// .enc) atomically as a 0600 file. The ciphertext source is never opened for
-// write.
+// .enc) atomically, asking for mode 0600. When the published file is not shown
+// owner-only, filesafe logs one warning, which the logger here gives the file
+// and output fields. The ciphertext source is never opened for write.
 func writeDecryptedSibling(ctx context.Context, rootDir *os.Root, rel, outRel string, cleartext []byte) fileStatus {
-	_, err := filesafe.WriteFileInRoot(ctx, rootDir, outRel, cleartext, filesafe.WithMode(0o600))
+	_, err := filesafe.WriteFileInRoot(ctx, rootDir, outRel, cleartext, filesafe.WithMode(0o600),
+		filesafe.WithLogger(slog.Default().With("file", rel, "output", outRel)))
 	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
 		// filesafe refuses a done ctx only before the rename, so nothing was
 		// published; runDecrypt's post-loop ctx guard fails the pass.
@@ -377,6 +379,7 @@ func decryptAll(ctx context.Context, root string, name targetName, identities []
 		return decryptResult{}, fmt.Errorf("open %s: %w", name, cause)
 	}
 	defer func() { _ = rootDir.Close() }()
+	warnTargetReach(rootDir, name)
 
 	w := &treeWalk{
 		ctx:        ctx,
