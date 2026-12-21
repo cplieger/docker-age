@@ -61,22 +61,33 @@ func TestRunPass_a_stop_during_the_pass_is_judged_after_it(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pipe: %v", err)
 	}
-	t.Cleanup(func() { _ = feed.Close(); _ = in.Close() })
 	out, err := os.CreateTemp(t.TempDir(), "stdout-*")
 	if err != nil {
 		t.Fatalf("create output: %v", err)
 	}
-	stdin, stdout := os.Stdin, os.Stdout
-	os.Stdin, os.Stdout = in, out
-	t.Cleanup(func() { os.Stdin, os.Stdout = stdin, stdout })
 	keyPath := writeKey(t, t.TempDir(), newX25519Identity(t), 0o600)
 	rec := capture.Default(t)
 	ctx, cancel := context.WithCancelCause(t.Context())
+	stdin, stdout := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = in, out
 
 	result := make(chan int, 1)
+	ended := make(chan struct{})
 	go func() {
+		defer close(ended)
 		result <- runPass(ctx, &config{Mode: modeDecrypt, KeyFile: keyPath, Targets: []string{"-"}})
 	}()
+	// The test owns every handle: the cleanup ends the pass, closes them and
+	// waits for the pass before it restores the streams, and runs before the
+	// logger's own cleanup.
+	t.Cleanup(func() {
+		cancel(errTestStop)
+		_ = feed.Close()
+		_ = in.Close()
+		_ = out.Close()
+		<-ended
+		os.Stdin, os.Stdout = stdin, stdout
+	})
 	fed := make(chan error, 1)
 	go func() {
 		_, err := feed.Write(make([]byte, 4<<20))

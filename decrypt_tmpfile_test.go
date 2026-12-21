@@ -54,8 +54,9 @@ func TestWriteDecryptedSibling_directory_at_output_fails_without_debris(t *testi
 	}
 }
 
-// A context canceled by publish time skips the file, publishes no sibling and
-// leaves no plaintext temp behind.
+// A context canceled by publish time skips the file, publishes no sibling,
+// leaves no plaintext temp behind and logs nothing at any level: runPass logs
+// the stop. Not parallel: capture.Default swaps the global slog default.
 func TestWriteDecryptedSibling_canceled_before_rename_skips_and_leaves_no_output(t *testing.T) {
 	tmpDir := t.TempDir()
 	rootDir, err := os.OpenRoot(tmpDir)
@@ -66,10 +67,14 @@ func TestWriteDecryptedSibling_canceled_before_rename_skips_and_leaves_no_output
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
+	rec := capture.Default(t)
 
 	got := writeDecryptedSibling(ctx, rootDir, "app.env"+encSuffix, "app.env", []byte("SECRET=plaintext\n"))
 	if got != fileSkipped {
 		t.Errorf("writeDecryptedSibling(canceled) = %d, want %d (fileSkipped)", got, fileSkipped)
+	}
+	if rec.Len() != 0 {
+		t.Errorf("a stopped write logged %v, want nothing", rec.Messages())
 	}
 	if _, statErr := os.Stat(filepath.Join(tmpDir, "app.env")); !errors.Is(statErr, fs.ErrNotExist) {
 		t.Errorf("canceled publish left output app.env (err=%v), want it absent", statErr)

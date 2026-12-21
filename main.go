@@ -40,10 +40,11 @@ func setupLogging(out io.Writer) {
 	}
 }
 
-// run catches the stop signal before the logger and the configuration, so a
-// stop at any point reaches the mode's own stop handling instead of ending the
-// process by the signal's default action. It is extracted from main so `defer
-// stop()` runs: os.Exit would skip a deferred call in main.
+// run catches the stop signal before the logger and the configuration, so the
+// process never ends by the signal's default action: an invalid configuration
+// still exits 2, and a stop after it reaches the mode's own stop handling. It
+// is extracted from main so `defer stop()` runs: os.Exit would skip a deferred
+// call in main.
 func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -73,7 +74,8 @@ const decryptStoppedMsg = "decryption canceled before completing"
 // runPass loads the identities and runs one decrypt pass. A pass that a stop
 // ended, at any step, is judged here once: one WARN naming the stop's cause and
 // exit 1, so the deploy stops, and no failure line for the step the stop cut
-// short. A fault in the same instant as the stop shows at the next pass.
+// short. A fault in the same instant as the stop is reported by the next pass,
+// if it is still there.
 func runPass(ctx context.Context, cfg *config) int {
 	identities, err := loadIdentities(ctx, cfg.KeyFile)
 	code := 1
@@ -128,6 +130,10 @@ func runDecrypt(ctx context.Context, cfg *config, identities []age.Identity) int
 
 	var totalResult decryptResult
 	for i, root := range roots {
+		// A stop leaves the targets after it untouched.
+		if ctx.Err() != nil {
+			break
+		}
 		name := repoRootName
 		if len(cfg.Targets) != 0 {
 			name = targetPosition(i)
@@ -193,7 +199,9 @@ var errRepoRootNotFolder = errors.New("REPO_ROOT must name a folder; name a file
 // nonregular target is fatal), and --ext applies the same post-strip
 // output-name filter a tree walk uses.
 func decryptRoot(ctx context.Context, root string, name targetName, identities []age.Identity, extensions []string) (decryptResult, error) {
-	info, err := os.Lstat(root)
+	// Clean drops a trailing separator, which would make Lstat follow a link at
+	// the name.
+	info, err := os.Lstat(filepath.Clean(root))
 	if err != nil {
 		cause := pathCause(err)
 		slog.Error("target not accessible", "target", name, "error", cause)

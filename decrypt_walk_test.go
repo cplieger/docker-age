@@ -666,8 +666,9 @@ func TestDecryptAll_sweeps_orphan_tmp_files(t *testing.T) {
 	}
 }
 
-// A stop that ends the orphan sweep logs no sweep failure: runPass logs the
-// stop. Not parallel: capture.Default swaps the global slog default.
+// A stop that ends the orphan sweep logs nothing, not even its debug summary:
+// runPass logs the stop. Not parallel: capture.Default swaps the global slog
+// default.
 func TestSweepStaleTemps_a_stop_logs_no_failure(t *testing.T) {
 	rootDir, err := os.OpenRoot(t.TempDir())
 	if err != nil {
@@ -679,8 +680,8 @@ func TestSweepStaleTemps_a_stop_logs_no_failure(t *testing.T) {
 	rec := capture.Default(t)
 
 	sweepStaleTemps(ctx, rootDir)
-	if n := rec.CountLevel(slog.LevelWarn, ""); n != 0 {
-		t.Errorf("a stopped sweep logged %d warnings, want none (logs %v)", n, rec.Messages())
+	if rec.Len() != 0 {
+		t.Errorf("a stopped sweep logged %v, want nothing, at any level", rec.Messages())
 	}
 }
 

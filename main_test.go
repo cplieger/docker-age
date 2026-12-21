@@ -311,50 +311,68 @@ func TestRunDecrypt_walkError_blocks_deploy(t *testing.T) {
 }
 
 // A canceled context must make runDecrypt exit non-zero on the single-file
-// path, rather than report the interrupted file as a skip and exit 0, and log
-// no failure: runPass logs the stop. Not parallel: capture.Default swaps the
+// path, rather than report the interrupted file as a skip and exit 0. It reads
+// no target after the stop, so it logs nothing, not even the folder's reach
+// warning: runPass logs the stop. Not parallel: capture.Default swaps the
 // global slog default.
 func TestRunDecrypt_canceled_context_exits_one(t *testing.T) {
 	identity := newIdentity(t)
 	tmpDir := t.TempDir()
-	src, out := writeEncSource(t, tmpDir, "one.env", []byte("K=v\n"), identity.Recipient())
+	if err := os.Chmod(tmpDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src1, out1 := writeEncSource(t, tmpDir, "one.env", []byte("K=v\n"), identity.Recipient())
+	src2, out2 := writeEncSource(t, tmpDir, "two.env", []byte("K=v\n"), identity.Recipient())
 	rec := capture.Default(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	code := runDecrypt(ctx, &config{Targets: []string{src}}, []age.Identity{identity})
+	code := runDecrypt(ctx, &config{Targets: []string{src1, src2}}, []age.Identity{identity})
 	if code != 1 {
-		t.Errorf("runDecrypt(canceled ctx, single-file target) = %d, want 1 (canceled pass must exit non-zero)", code)
+		t.Errorf("runDecrypt(canceled ctx, single-file targets) = %d, want 1 (canceled pass must exit non-zero)", code)
 	}
-	if n := rec.CountLevel(slog.LevelError, "") + rec.Count("read error"); n != 0 {
-		t.Errorf("a stopped single-file pass logged a failure (logs %v)", rec.Messages())
+	if rec.Len() != 0 {
+		t.Errorf("a stopped pass logged %v, want nothing", rec.Messages())
 	}
-	assertNoOutput(t, out)
+	assertNoOutput(t, out1)
+	assertNoOutput(t, out2)
 }
 
 // TestRunDecrypt_REPO_ROOT_must_name_a_folder pins that REPO_ROOT is only
-// searched: a file there, even a valid source, fails the pass with the setting
-// named, decrypts nothing and logs no path. A file is decrypted by naming it.
+// searched: a file there, even a valid source, and a link to a folder, in
+// either spelling, fail the pass with the setting named, decrypt nothing and
+// log no path. A file is decrypted by naming it.
 // Not parallel: capture.Default swaps the global slog default.
 func TestRunDecrypt_REPO_ROOT_must_name_a_folder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping on Windows: symlinks require elevated privileges")
+	}
 	identity := newIdentity(t)
-	dir := filepath.Join(t.TempDir(), leakCanary)
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	base := filepath.Join(t.TempDir(), leakCanary)
+	dir := filepath.Join(base, "real")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	src, out := writeEncSource(t, dir, "app.env", []byte("K=v\n"), identity.Recipient())
-	rec := capture.Default(t)
-
-	code := runDecrypt(t.Context(), &config{RepoRoot: src, Extensions: []string{".env"}}, []age.Identity{identity})
-	if code != 1 {
-		t.Errorf("runDecrypt(REPO_ROOT a file) = %d, want 1", code)
+	link := filepath.Join(base, "current")
+	if err := os.Symlink("real", link); err != nil {
+		t.Fatal(err)
 	}
-	if !rec.HasAttr("invalid target", "target", "REPO_ROOT") || !rec.HasAttr("invalid target", "error", errRepoRootNotFolder.Error()) {
-		t.Errorf("no invalid-target error names REPO_ROOT and its refusal (logs %v)", rec.Messages())
+	for _, root := range []string{src, link, link + string(filepath.Separator)} {
+		t.Run(filepath.Base(root), func(t *testing.T) {
+			rec := capture.Default(t)
+			code := runDecrypt(t.Context(), &config{RepoRoot: root, Extensions: []string{".env"}}, []age.Identity{identity})
+			if code != 1 {
+				t.Errorf("runDecrypt(REPO_ROOT not a folder) = %d, want 1", code)
+			}
+			if !rec.HasAttr("invalid target", "target", "REPO_ROOT") || !rec.HasAttr("invalid target", "error", errRepoRootNotFolder.Error()) {
+				t.Errorf("no invalid-target error names REPO_ROOT and its refusal (logs %v)", rec.Messages())
+			}
+			assertNoOutput(t, out)
+			assertNoPath(t, rec, leakCanary)
+		})
 	}
-	assertNoOutput(t, out)
-	assertNoPath(t, rec, leakCanary)
 }
 
 // --- runPass (the key-load gate) ---
@@ -625,11 +643,15 @@ func TestDecryptRoot_symlinked_directory_reports_nonregular_target(t *testing.T)
 		t.Fatalf("symlink: %v", err)
 	}
 
-	_, err := decryptRoot(t.Context(), link, targetPosition(0), []age.Identity{identity}, []string{".env"})
-	if err == nil {
-		t.Fatal("decryptRoot(symlinked directory) = nil error, want nonregular-target failure")
-	}
-	if got := err.Error(); !strings.Contains(got, "target must be a directory or a regular") {
-		t.Errorf("error = %q, want nonregular target diagnostic", got)
+	// A trailing separator would make Lstat follow the link: both spellings are
+	// refused.
+	for _, target := range []string{link, link + string(filepath.Separator)} {
+		_, err := decryptRoot(t.Context(), target, targetPosition(0), []age.Identity{identity}, []string{".env"})
+		if err == nil {
+			t.Fatalf("decryptRoot(symlinked directory %q) = nil error, want nonregular-target failure", filepath.Base(target))
+		}
+		if got := err.Error(); !strings.Contains(got, "target must be a directory or a regular") {
+			t.Errorf("error = %q, want nonregular target diagnostic", got)
+		}
 	}
 }

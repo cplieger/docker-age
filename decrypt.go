@@ -115,7 +115,7 @@ type decryptResult struct {
 type fileStatus int
 
 const (
-	fileSkipped   fileStatus = iota // not processed: a stop ended its read or write
+	fileSkipped   fileStatus = iota // not published: a stop ended its read or write
 	fileDecrypted                   // plaintext sibling successfully written
 	fileFailed                      // source could not be decrypted to its sibling
 )
@@ -233,7 +233,6 @@ func writeDecryptedSibling(ctx context.Context, rootDir *os.Root, rel, outRel st
 	if stoppedBy(ctx, err) {
 		// filesafe refuses a done ctx only before the rename, so nothing was
 		// published; runDecrypt's post-loop ctx guard fails the pass.
-		slog.Debug("canceled before publishing output", "file", rel, "output", outRel, "error", ctx.Err())
 		return fileSkipped
 	}
 	if err != nil {
@@ -419,7 +418,9 @@ func sweepStaleTemps(ctx context.Context, rootDir *os.Root) {
 	if swept.Failed > 0 {
 		slog.Warn("orphan tmp files could not be removed", "failed", swept.Failed)
 	}
-	slog.Debug("orphan tmp sweep complete", "removed", swept.Removed)
+	if err == nil {
+		slog.Debug("orphan tmp sweep complete", "removed", swept.Removed)
+	}
 }
 
 // recordWalkError logs and accounts for an error reported by the tree walk.
