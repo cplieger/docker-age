@@ -311,11 +311,14 @@ func TestRunDecrypt_walkError_blocks_deploy(t *testing.T) {
 }
 
 // A canceled context must make runDecrypt exit non-zero on the single-file
-// path, rather than report the interrupted file as a skip and exit 0.
+// path, rather than report the interrupted file as a skip and exit 0, and log
+// no failure: runPass logs the stop. Not parallel: capture.Default swaps the
+// global slog default.
 func TestRunDecrypt_canceled_context_exits_one(t *testing.T) {
 	identity := newIdentity(t)
 	tmpDir := t.TempDir()
-	src, _ := writeEncSource(t, tmpDir, "one.env", []byte("K=v\n"), identity.Recipient())
+	src, out := writeEncSource(t, tmpDir, "one.env", []byte("K=v\n"), identity.Recipient())
+	rec := capture.Default(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -324,18 +327,55 @@ func TestRunDecrypt_canceled_context_exits_one(t *testing.T) {
 	if code != 1 {
 		t.Errorf("runDecrypt(canceled ctx, single-file target) = %d, want 1 (canceled pass must exit non-zero)", code)
 	}
+	if n := rec.CountLevel(slog.LevelError, "") + rec.Count("read error"); n != 0 {
+		t.Errorf("a stopped single-file pass logged a failure (logs %v)", rec.Messages())
+	}
+	assertNoOutput(t, out)
 }
 
-// --- run (dispatch + key-load gate) ---
+// TestRunDecrypt_REPO_ROOT_must_name_a_folder pins that REPO_ROOT is only
+// searched: a file there, even a valid source, fails the pass with the setting
+// named, decrypts nothing and logs no path. A file is decrypted by naming it.
+// Not parallel: capture.Default swaps the global slog default.
+func TestRunDecrypt_REPO_ROOT_must_name_a_folder(t *testing.T) {
+	identity := newIdentity(t)
+	dir := filepath.Join(t.TempDir(), leakCanary)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src, out := writeEncSource(t, dir, "app.env", []byte("K=v\n"), identity.Recipient())
+	rec := capture.Default(t)
 
-// run() installs its own signal context, so only the non-blocking decrypt
-// path is exercised here; the server path blocks by design and is covered
-// via runServer directly.
-func TestRun_decryptMode(t *testing.T) {
+	code := runDecrypt(t.Context(), &config{RepoRoot: src, Extensions: []string{".env"}}, []age.Identity{identity})
+	if code != 1 {
+		t.Errorf("runDecrypt(REPO_ROOT a file) = %d, want 1", code)
+	}
+	if !rec.HasAttr("invalid target", "target", "REPO_ROOT") || !rec.HasAttr("invalid target", "error", errRepoRootNotFolder.Error()) {
+		t.Errorf("no invalid-target error names REPO_ROOT and its refusal (logs %v)", rec.Messages())
+	}
+	assertNoOutput(t, out)
+	assertNoPath(t, rec, leakCanary)
+}
+
+// --- runPass (the key-load gate) ---
+
+// TestRunPass_decryptMode drives a pass through its key load: an unreadable
+// key file blocks the deploy with one error line and no stop record, and a
+// valid key over an empty repo exits zero. The server path blocks by design
+// and is covered via runServer directly. Not parallel: capture.Default swaps
+// the global slog default.
+func TestRunPass_decryptMode(t *testing.T) {
 	t.Run("unreadable key file blocks the deploy", func(t *testing.T) {
+		rec := capture.Default(t)
 		cfg := &config{Mode: modeDecrypt, KeyFile: filepath.Join(t.TempDir(), "missing.key")}
-		if code := run(cfg); code != 1 {
-			t.Errorf("run(decrypt, missing key) = %d, want 1 (loadIdentities failure must exit non-zero)", code)
+		if code := runPass(t.Context(), cfg); code != 1 {
+			t.Errorf("runPass(missing key) = %d, want 1 (loadIdentities failure must exit non-zero)", code)
+		}
+		if n := rec.CountLevel(slog.LevelError, "failed to load identities"); n != 1 {
+			t.Errorf("logged %d failed-to-load errors, want 1 (logs %v)", n, rec.Messages())
+		}
+		if rec.Contains(decryptStoppedMsg) {
+			t.Errorf("a pass with no stop logged the stop record (logs %v)", rec.Messages())
 		}
 	})
 
@@ -351,8 +391,8 @@ func TestRun_decryptMode(t *testing.T) {
 			RepoRoot:   t.TempDir(),
 			Extensions: []string{".env"},
 		}
-		if code := run(cfg); code != 0 {
-			t.Errorf("run(decrypt, valid key, empty repo) = %d, want 0", code)
+		if code := runPass(t.Context(), cfg); code != 0 {
+			t.Errorf("runPass(valid key, empty repo) = %d, want 0", code)
 		}
 	})
 }
@@ -488,11 +528,11 @@ func TestWarnIfNoFilesSeen_warns_only_when_no_files_seen(t *testing.T) {
 		result   decryptResult
 		targets  []string
 		wantAttr capture.AttrName // the attr key distinguishing the repo-root vs named-target warning
-		wantVal  string           // its rendered value (the setting, or the number of named targets)
+		want     slog.Value       // its typed value (the setting, or the number of named targets)
 		wantWarn bool
 	}{
-		{name: "all zero, no targets, warns about repo root", result: decryptResult{}, targets: nil, wantWarn: true, wantAttr: "target", wantVal: "REPO_ROOT"},
-		{name: "all zero, with targets, warns about the named targets", result: decryptResult{}, targets: []string{"/foo/" + leakCanary, "/bar/" + leakCanary}, wantWarn: true, wantAttr: "targets", wantVal: "2"},
+		{name: "all zero, no targets, warns about repo root", result: decryptResult{}, targets: nil, wantWarn: true, wantAttr: "target", want: slog.AnyValue(repoRootName)},
+		{name: "all zero, with targets, warns about the named targets", result: decryptResult{}, targets: []string{"/foo/" + leakCanary, "/bar/" + leakCanary}, wantWarn: true, wantAttr: "targets", want: slog.IntValue(2)},
 		{name: "decrypted nonzero is silent", result: decryptResult{Decrypted: 1}, wantWarn: false},
 		{name: "failed nonzero is silent", result: decryptResult{Failed: 1}, wantWarn: false},
 		{name: "skipped nonzero is silent", result: decryptResult{Skipped: 1}, wantWarn: false},
@@ -508,6 +548,9 @@ func TestWarnIfNoFilesSeen_warns_only_when_no_files_seen(t *testing.T) {
 				t.Errorf("warnIfNoFilesSeen(%+v, targets=%v) warn=%v, want %v (messages=%v)", tt.result, tt.targets, gotWarn, tt.wantWarn, rec.Messages())
 			}
 			if !tt.wantWarn {
+				if rec.Len() != 0 {
+					t.Errorf("a pass that saw files logged %v, want nothing", rec.Messages())
+				}
 				return
 			}
 			if rec.Len() != 1 {
@@ -516,9 +559,8 @@ func TestWarnIfNoFilesSeen_warns_only_when_no_files_seen(t *testing.T) {
 			if got := rec.CountLevel(slog.LevelWarn, "no matching files found"); got != 1 {
 				t.Errorf("CountLevel(WARN, no matching files found) = %d, want 1", got)
 			}
-			if !rec.HasAttr("no matching files found", tt.wantAttr, tt.wantVal) {
-				got, ok := rec.AttrValue("no matching files found", tt.wantAttr)
-				t.Errorf("warn record %s = %q (found=%v), want %q", tt.wantAttr, got, ok, tt.wantVal)
+			if got, ok := rec.Attr("no matching files found", tt.wantAttr); !ok || !got.Equal(tt.want) {
+				t.Errorf("warn record %s = %v (%v, found=%v), want %v (%v)", tt.wantAttr, got, got.Kind(), ok, tt.want, tt.want.Kind())
 			}
 			assertNoPath(t, rec, leakCanary)
 		})

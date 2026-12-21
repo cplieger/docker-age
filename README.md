@@ -70,7 +70,7 @@ Settings are environment variables. Recreate the container after you change one.
 | Variable | Description | Default |
 | --- | --- | --- |
 | `IDENTITY_PATH` | Path inside the container to your age identity file from `age-keygen`. Every identity in it is tried, one per line | required |
-| `REPO_ROOT` | Folder that `decrypt --ext` searches when you name no path | `/repo` |
+| `REPO_ROOT` | Folder that `decrypt --ext` searches when you name no path. A file there fails the pass | `/repo` |
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. `debug` shows why each file was skipped | `info` |
 
 | Mount | Description |
@@ -91,7 +91,7 @@ The image opens no ports. The container runs these commands through `docker exec
 
 ## Security
 
-The image opens no ports and runs as UID 65532 on a distroless base with no shell. Each decrypted file is written asking for mode 0600 and appears complete or not at all. A selected `.enc` file that is not age-encrypted fails the pass, and so does a selected file such as `.env` that holds encrypted text ([how `--ext` selects files](docs/configuration.md#how---ext-selects-files)). A link or other special file in place of a source fails it too. Lookups stay inside the folder you name, so a link cannot pull in an outside file.
+The image opens no ports and runs as UID 65532 on a distroless base with no shell. Each decrypted file is written asking for mode 0600 and appears complete or not at all. A selected `.enc` file that is not age-encrypted fails the pass, and so does a selected file such as `.env` that holds encrypted text while no regular `.env.enc` file sits beside it ([how `--ext` selects files](docs/configuration.md#how---ext-selects-files)). A link or other special file in place of a source fails it too. Lookups stay inside the folder you name, so a link cannot pull in an outside file.
 
 Several passes can safely run on one checkout at once. A pass expects no other program to rename or replace files in the checkout while it runs. Give no untrusted program write access to it. Deleting a `.env.enc` file leaves its `.env` on disk, so delete that file yourself when you retire a secret. [Security](docs/hardening.md) has a hardened compose example and what the image contains.
 

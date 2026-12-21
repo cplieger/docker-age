@@ -15,13 +15,17 @@ import (
 	"github.com/cplieger/go/slogx/capture"
 )
 
-// assertNoPath fails when any captured attribute holds path, which a warning
-// about who can reach a file or folder must never log.
+// assertNoPath fails when any captured record holds path in its message, an
+// attribute's key or an attribute's value, which a warning about who can reach
+// a file or folder must never log.
 func assertNoPath(t *testing.T, rec *capture.Recorder, path string) {
 	t.Helper()
 	for _, r := range rec.Records() {
+		if strings.Contains(r.Message, path) {
+			t.Errorf("record %q logs the path in its message", r.Message)
+		}
 		r.Attrs(func(a slog.Attr) bool {
-			if strings.Contains(a.Value.String(), path) {
+			if strings.Contains(a.Key, path) || strings.Contains(a.Value.String(), path) {
 				t.Errorf("record %q logs the path in %s=%q", r.Message, a.Key, a.Value.String())
 			}
 			return true
@@ -253,9 +257,11 @@ func TestRunDecrypt_two_named_files_in_one_folder_warn_once_each(t *testing.T) {
 }
 
 // TestRunDecrypt_empty_pass_names_no_path drives the empty-pass warning through
-// a pass: it names REPO_ROOT, or counts the named targets, and no record logs a
-// searched folder's path.
-// Not parallel: capture.Default swaps the global slog default.
+// a pass whose configuration parseConfig reads from the command line and the
+// environment: it names REPO_ROOT, or counts the named targets as a number, and
+// no record logs a searched folder's path, the REPO_ROOT value included.
+// Not parallel: it sets os.Args, and capture.Default swaps the global slog
+// default.
 func TestRunDecrypt_empty_pass_names_no_path(t *testing.T) {
 	empty := func() string {
 		dir := filepath.Join(t.TempDir(), leakCanary)
@@ -264,26 +270,73 @@ func TestRunDecrypt_empty_pass_names_no_path(t *testing.T) {
 		}
 		return dir
 	}
+	args := os.Args
+	t.Cleanup(func() { os.Args = args })
 	for _, tc := range []struct {
-		name      string
-		cfg       *config
-		attr, val string
+		name string
+		args []string
+		attr capture.AttrName
+		want slog.Value
 	}{
-		{"REPO_ROOT", &config{Mode: modeDecrypt, RepoRoot: empty(), Extensions: []string{".env"}}, "target", "REPO_ROOT"},
-		{"two named targets", &config{Mode: modeDecrypt, Targets: []string{empty(), empty()}}, "targets", "2"},
+		{"REPO_ROOT", []string{"--ext", ".env"}, "target", slog.AnyValue(repoRootName)},
+		{"two named targets", []string{empty(), empty()}, "targets", slog.IntValue(2)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("IDENTITY_PATH", "keys.txt")
+			t.Setenv("REPO_ROOT", empty())
+			os.Args = append([]string{"age", modeDecrypt}, tc.args...)
+			cfg, err := parseConfig()
+			if err != nil {
+				t.Fatalf("parseConfig: %v", err)
+			}
 			rec := capture.Default(t)
-			if code := runDecrypt(t.Context(), tc.cfg, []age.Identity{newIdentity(t)}); code != 0 {
+			if code := runDecrypt(t.Context(), &cfg, []age.Identity{newIdentity(t)}); code != 0 {
 				t.Fatalf("runDecrypt(empty pass) = %d, want 0 (logs %v)", code, rec.Messages())
 			}
-			if !rec.HasAttr("no matching files found", capture.AttrName(tc.attr), tc.val) {
-				got, _ := rec.AttrValue("no matching files found", capture.AttrName(tc.attr))
-				t.Errorf("the empty-pass warning's %s = %q, want %q (logs %v)", tc.attr, got, tc.val, rec.Messages())
+			if got, ok := rec.Attr("no matching files found", tc.attr); !ok || !got.Equal(tc.want) {
+				t.Errorf("the empty-pass warning's %s = %v (%v, found=%v), want %v (%v) (logs %v)", tc.attr, got, got.Kind(), ok, tc.want, tc.want.Kind(), rec.Messages())
 			}
 			assertNoPath(t, rec, leakCanary)
 		})
 	}
+}
+
+// TestReach_a_closed_handle_is_unproven pins both fallbacks for a reach that
+// cannot be read, on any filesystem: a closed file reads as unproven, and a
+// closed root logs its target's warning as unproven, naming the target and
+// never the path.
+// Not parallel: capture.Default swaps the global slog default.
+func TestReach_a_closed_handle_is_unproven(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), leakCanary)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if reach := reachOrUnproven(f); reach == nil || reach.Kind != filesafe.ReachUnproven {
+		t.Errorf("reachOrUnproven(a closed file) = %v, want an unproven reach", reach)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = root.Close()
+	rec := capture.Default(t)
+	warnTargetReach(root, targetPosition(0))
+	if n := rec.CountLevel(slog.LevelWarn, targetReachMsg); n != 1 {
+		t.Fatalf("logged %d %s warnings for a closed root, want 1 (logs %v)", n, targetReachMsg, rec.Messages())
+	}
+	if !rec.HasAttr(targetReachMsg, "target", "target 1") {
+		t.Errorf("the warning does not name target 1 (logs %v)", rec.Messages())
+	}
+	if got, _ := rec.AttrValue(targetReachMsg, "reach"); got != (&filesafe.Reach{Kind: filesafe.ReachUnproven}).String() {
+		t.Errorf("the warning's reach = %q, want the unproven reach", got)
+	}
+	assertNoPath(t, rec, leakCanary)
 }
 
 // writeReachSource writes name, encrypted to identity, into dir and returns its

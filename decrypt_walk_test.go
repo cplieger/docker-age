@@ -526,8 +526,12 @@ func TestDecryptAll_respects_context_cancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
+	rec := capture.Default(t)
 
 	result, err := decryptAll(ctx, tmpDir, repoRootName, []age.Identity{identity}, nil)
+	if n := rec.CountLevel(slog.LevelError, ""); n != 0 {
+		t.Errorf("a stopped walk logged %d errors, want none: runPass logs the stop (logs %v)", n, rec.Messages())
+	}
 	// A canceled context must be reported as an error so runDecrypt exits
 	// non-zero — a pass that did not finish must never look like success.
 	if err == nil {
@@ -659,6 +663,24 @@ func TestDecryptAll_sweeps_orphan_tmp_files(t *testing.T) {
 	}
 	if _, err := os.Stat(orphan2File); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("orphan %s should have been removed, stat err = %v", orphan2File, err)
+	}
+}
+
+// A stop that ends the orphan sweep logs no sweep failure: runPass logs the
+// stop. Not parallel: capture.Default swaps the global slog default.
+func TestSweepStaleTemps_a_stop_logs_no_failure(t *testing.T) {
+	rootDir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rootDir.Close() }()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	rec := capture.Default(t)
+
+	sweepStaleTemps(ctx, rootDir)
+	if n := rec.CountLevel(slog.LevelWarn, ""); n != 0 {
+		t.Errorf("a stopped sweep logged %d warnings, want none (logs %v)", n, rec.Messages())
 	}
 }
 
