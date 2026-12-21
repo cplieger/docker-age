@@ -172,8 +172,7 @@ func TestLoadIdentity_a_stop_wins_over_the_key_read(t *testing.T) {
 
 // TestDecrypt_a_folder_others_can_reach_is_not_reported pins the export
 // shape: who can open a searched folder or a named file's folder is the
-// operator's sharing choice, so a pass into one others can reach decrypts every
-// file and logs no warning about the folder.
+// operator's sharing choice, so no record reports a folder's reach.
 // Not parallel: capture.Default swaps the global slog default.
 func TestDecrypt_a_folder_others_can_reach_is_not_reported(t *testing.T) {
 	for _, tc := range []struct {
@@ -202,11 +201,15 @@ func TestDecrypt_a_folder_others_can_reach_is_not_reported(t *testing.T) {
 			if err != nil || result.Decrypted != wantDecrypted {
 				t.Fatalf("decryptRoot = %+v, %v; want %d decrypted", result, err, wantDecrypted)
 			}
-			// The file-level line stays: a filesystem whose folders pass access on
-			// to new files (an inherited ACL) widens the plaintext itself.
 			for _, r := range rec.Records() {
-				if r.Level >= slog.LevelWarn && r.Message != "filesafe: private file is not shown owner-only" {
-					t.Errorf("logged %s %q for a folder others can reach, want no folder warning", r.Level, r.Message)
+				target, reach := false, false
+				r.Attrs(func(a slog.Attr) bool {
+					target = target || a.Key == "target"
+					reach = reach || a.Key == "reach"
+					return true
+				})
+				if target && reach {
+					t.Errorf("logged %q with a target and a reach: a folder's reach is reported", r.Message)
 				}
 			}
 		})

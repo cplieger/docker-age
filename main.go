@@ -199,9 +199,11 @@ var errRepoRootNotFolder = errors.New("REPO_ROOT must name a folder; name a file
 // nonregular target is fatal), and --ext applies the same post-strip
 // output-name filter a tree walk uses.
 func decryptRoot(ctx context.Context, root string, name targetName, identities []age.Identity, extensions []string) (decryptResult, error) {
-	// One spelling for every check and open: Clean drops a trailing separator,
-	// which would make Lstat follow a link at the name, and a `link/..` that
-	// Lstat and os.OpenRoot would resolve to different folders.
+	// Every check and open below uses this one spelling. Clean removes `link/..`
+	// lexically, where the kernel resolves it through the link, and a trailing
+	// separator, which makes Lstat follow a link at the name. The .enc rule reads
+	// the spelling as given, so `app.env.enc/` names no file.
+	given := root
 	root = filepath.Clean(root)
 	info, err := os.Lstat(root)
 	if err != nil {
@@ -223,7 +225,7 @@ func decryptRoot(ctx context.Context, root string, name targetName, identities [
 		slog.Error("invalid target", "target", name, "mode", info.Mode(), "error", targetErr)
 		return decryptResult{}, targetErr
 	}
-	out, err := outputRelFor(root)
+	out, err := outputRelFor(given)
 	if err != nil {
 		slog.Error("invalid file target", "target", name, "error", err)
 		return decryptResult{}, err
@@ -247,7 +249,6 @@ func decryptRoot(ctx context.Context, root string, name targetName, identities [
 }
 
 // decryptSingleFile decrypts one explicitly-named .enc source to its sibling.
-// decryptSingleFile decrypts the file at path, a Clean path, through its folder.
 func decryptSingleFile(ctx context.Context, path string, name targetName, identities []age.Identity) fileStatus {
 	rootDir, err := openFolder(filepath.Dir(path))
 	if err != nil {

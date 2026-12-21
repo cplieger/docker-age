@@ -75,7 +75,10 @@ func parseConfig() (config, error) {
 }
 
 func validateDecryptSelection(extensions, targets []string) error {
-	for _, target := range targets {
+	for i, target := range targets {
+		if target == "" {
+			return fmt.Errorf("%s is an empty path", targetPosition(i))
+		}
 		if target != "-" {
 			continue
 		}

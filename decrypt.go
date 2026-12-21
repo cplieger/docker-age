@@ -376,9 +376,8 @@ func (w *treeWalk) checkStray(rel string) {
 	w.result.Skipped++
 }
 
-// The refusals of openFolder.
 var (
-	errFolderLinked  = errors.New("the folder is a symbolic link or not a folder; name the real folder")
+	errFolderLinked  = errors.New("the folder is a symbolic link or not a folder")
 	errFolderChanged = errors.New("the folder changed while it was checked")
 )
 
@@ -386,11 +385,12 @@ var (
 // the Lstat and the open.
 var openRoot = os.OpenRoot
 
-// openFolder opens dir as a confined root without following a link at its name
-// (its ancestors resolve as usual). The Lstat decides the type before the open,
-// since os.OpenRoot would block on a named pipe; os.OpenRoot resolves dir again,
-// so the opened folder is compared with the one the Lstat showed, and a folder
-// replaced in between is refused with errFolderChanged.
+// openFolder opens dir as a confined root. Its Lstat refuses a link or anything
+// but a folder at dir's own name (ancestors resolve as usual) before any open,
+// since os.OpenRoot would block on a named pipe. os.OpenRoot resolves dir again,
+// so the opened folder's identity is compared with the Lstat's: a different
+// folder put at the name in between is refused, though a link to the same
+// folder passes and a pipe put there blocks the open.
 func openFolder(dir string) (*os.Root, error) {
 	info, err := os.Lstat(dir)
 	switch {
@@ -404,9 +404,15 @@ func openFolder(dir string) (*os.Root, error) {
 		return nil, pathCause(err)
 	}
 	opened, err := root.Stat(".")
-	if err != nil || !os.SameFile(opened, info) {
+	switch {
+	case err != nil:
+		err = pathCause(err)
+	case !os.SameFile(opened, info):
+		err = errFolderChanged
+	}
+	if err != nil {
 		_ = root.Close()
-		return nil, errFolderChanged
+		return nil, err
 	}
 	return root, nil
 }

@@ -275,3 +275,15 @@ func TestParseConfig_rejects_stdin_combinations(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateDecryptSelection_refuses_an_empty_path pins that an empty path
+// argument (an unset variable in a deploy script) fails the configuration, by
+// its position, before any pass: filepath.Clean would read it as the working
+// directory.
+func TestValidateDecryptSelection_refuses_an_empty_path(t *testing.T) {
+	t.Parallel()
+	err := validateDecryptSelection(nil, []string{"app.env.enc", ""})
+	if err == nil || err.Error() != "target 2 is an empty path" {
+		t.Fatalf("validateDecryptSelection(an empty second target) = %v, want target 2 is an empty path", err)
+	}
+}

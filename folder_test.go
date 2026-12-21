@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,9 +14,10 @@ import (
 // TestDecryptRoot_checks_and_opens_the_tree_one_spelling_names pins one
 // spelling for the check and the open: base/link points into another tree, so
 // the kernel resolves base/link/.. to that tree's parent while Clean reads it
-// as base. Each tree holds its own app.env.enc, with distinct plaintexts; the
-// pass must decrypt base's, the tree the Lstat judged, and leave the other one
-// untouched, for a searched folder and for a named file.
+// as base, and each tree holds its own app.env.enc. The searched-folder case is
+// the regression (the old code checked the cleaned spelling and opened the raw
+// one); the named-file case covers the same path rule, which filepath.Dir
+// already cleaned.
 func TestDecryptRoot_checks_and_opens_the_tree_one_spelling_names(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -57,9 +59,6 @@ func TestDecryptRoot_checks_and_opens_the_tree_one_spelling_names(t *testing.T) 
 	}
 }
 
-// TestDecryptRoot_refuses_a_named_file_whose_folder_is_a_link pins the parent
-// refusal: a file named through a linked folder fails, with the reason, and
-// nothing is written in the folder the link points to.
 // Not parallel: capture.Default swaps the global slog default.
 func TestDecryptRoot_refuses_a_named_file_whose_folder_is_a_link(t *testing.T) {
 	identity := newX25519Identity(t)
@@ -87,10 +86,8 @@ func TestDecryptRoot_refuses_a_named_file_whose_folder_is_a_link(t *testing.T) {
 	assertNoPath(t, rec, dir)
 }
 
-// TestDecryptRoot_refuses_a_folder_replaced_after_its_check pins the
-// same-folder check at both opens: the folder is moved away and another put at
-// its name between the Lstat and the open, so the pass refuses with
-// errFolderChanged and decrypts nothing in either folder.
+// TestDecryptRoot_refuses_a_folder_replaced_after_its_check moves the folder
+// away and puts another at its name between the Lstat and the open.
 // Not parallel: it swaps openRoot and the global slog default.
 func TestDecryptRoot_refuses_a_folder_replaced_after_its_check(t *testing.T) {
 	for _, tc := range []struct {
@@ -152,5 +149,46 @@ func TestDecryptRoot_refuses_a_folder_replaced_after_its_check(t *testing.T) {
 			}
 			assertNoPath(t, rec, parent)
 		})
+	}
+}
+
+// TestDecryptRoot_a_file_named_with_a_trailing_separator_is_refused pins that
+// the .enc rule reads the spelling as given: `app.env.enc/` names a folder, so
+// Clean cannot turn it into a file to decrypt.
+func TestDecryptRoot_a_file_named_with_a_trailing_separator_is_refused(t *testing.T) {
+	t.Parallel()
+	identity := newX25519Identity(t)
+	dir := t.TempDir()
+	source := writeEncryptedEnv(t, dir, "app.env.enc", []byte("KEY=value\n"), identity.Recipient())
+
+	result, err := decryptRoot(t.Context(), source+string(filepath.Separator), targetPosition(0), []age.Identity{identity}, nil)
+	if err == nil || result.Decrypted != 0 {
+		t.Fatalf("decryptRoot(app.env.enc/) = %+v, %v; want a refusal", result, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "app.env")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("app.env: Lstat error %v, want not exist", err)
+	}
+}
+
+// TestOpenFolder_a_folder_it_cannot_search_is_no_swap pins that a failed stat
+// of the opened folder keeps its own cause: a folder readable without search
+// permission opens, then fails root.Stat with permission denied.
+func TestOpenFolder_a_folder_it_cannot_search_is_no_swap(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root searches any folder")
+	}
+	dir := filepath.Join(t.TempDir(), "repo")
+	if err := os.Mkdir(dir, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	root, err := openFolder(dir)
+	if err == nil {
+		_ = root.Close()
+		t.Fatal("openFolder(a folder without search permission) succeeded")
+	}
+	if !errors.Is(err, fs.ErrPermission) || errors.Is(err, errFolderChanged) {
+		t.Errorf("openFolder error = %v, want permission denied, not errFolderChanged", err)
 	}
 }
