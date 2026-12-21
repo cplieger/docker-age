@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/cplieger/go/slogx/capture"
 )
 
 // Tests for the single-file decrypt path (decryptFile), the output-path
@@ -442,8 +443,9 @@ func TestDecryptFile_rejects_corrupted_body_leaves_source_and_no_output(t *testi
 	assertNoOutput(t, filepath.Join(tmpDir, "tampered.env"))
 }
 
-// decryptFile's leading guard returns fileSkipped when the context is already
-// canceled, without reading the source or creating any output.
+// A stop that ends decryptFile's read returns fileSkipped, with no failure
+// line, the source unchanged and no output: runPass logs the stop.
+// Not parallel: capture.Default swaps the global slog default.
 func TestDecryptFile_skips_on_canceled_context(t *testing.T) {
 	identity := newIdentity(t)
 	tmpDir := t.TempDir()
@@ -463,9 +465,13 @@ func TestDecryptFile_skips_on_canceled_context(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
+	rec := capture.Default(t)
 	got := decryptFile(ctx, rootDir, "cancel.env"+encSuffix, []age.Identity{identity})
 	if got != fileSkipped {
 		t.Errorf("decryptFile(canceled ctx) = %d, want %d (fileSkipped)", got, fileSkipped)
+	}
+	if rec.Len() != 0 {
+		t.Errorf("a stopped read logged %v, want nothing", rec.Messages())
 	}
 	assertSourcePreserved(t, src, before)
 	assertNoOutput(t, out)

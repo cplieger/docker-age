@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"sync"
 	"testing"
@@ -265,6 +266,7 @@ func TestDecryptStream_cancellation_writes_nothing(t *testing.T) {
 	t.Run("already canceled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
+		rec := capture.Default(t)
 		var out bytes.Buffer
 		if code := decryptStream(ctx, bytes.NewReader(ciphertext), &out, []age.Identity{id}); code != 1 {
 			t.Errorf("decryptStream(canceled) = %d, want 1", code)
@@ -272,17 +274,24 @@ func TestDecryptStream_cancellation_writes_nothing(t *testing.T) {
 		if out.Len() != 0 {
 			t.Errorf("canceled decrypt wrote %d bytes, want 0", out.Len())
 		}
+		if rec.Len() != 0 {
+			t.Errorf("a stopped stream logged %v, want nothing: runPass logs the stop", rec.Messages())
+		}
 	})
 
 	t.Run("canceled after input read", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		reader := &cancelAtEOFReader{reader: bytes.NewReader(ciphertext), cancel: cancel}
+		rec := capture.Default(t)
 		var out bytes.Buffer
 		if code := decryptStream(ctx, reader, &out, []age.Identity{id}); code != 1 {
 			t.Errorf("decryptStream(canceled after read) = %d, want 1", code)
 		}
 		if out.Len() != 0 {
 			t.Errorf("canceled decrypt wrote %d bytes, want 0", out.Len())
+		}
+		if rec.Len() != 0 {
+			t.Errorf("a stopped stream logged %v, want nothing: runPass logs the stop", rec.Messages())
 		}
 	})
 }
@@ -301,6 +310,7 @@ func TestDecryptProcessStreams_cancellation_interrupts_blocked_input(t *testing.
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
+	rec := capture.Default(t)
 	result := make(chan int, 1)
 	go func() {
 		result <- decryptProcessStreams(ctx, in, out, []age.Identity{id})
@@ -312,6 +322,9 @@ func TestDecryptProcessStreams_cancellation_interrupts_blocked_input(t *testing.
 	case code := <-result:
 		if code != 1 {
 			t.Errorf("decryptProcessStreams(canceled) = %d, want 1", code)
+		}
+		if n := rec.CountLevel(slog.LevelError, ""); n != 0 {
+			t.Errorf("a stopped stream logged %d errors, want none: runPass logs the stop (logs %v)", n, rec.Messages())
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("decryptProcessStreams did not interrupt its blocked stdin read")

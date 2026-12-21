@@ -27,16 +27,7 @@ func main() {
 		return
 	}
 
-	setupLogging(os.Stderr)
-
-	cfg, err := parseConfig()
-	if err != nil {
-		slog.Error("invalid configuration", "error", err)
-		os.Exit(2)
-	}
-
-	slog.SetDefault(slog.Default().With("mode", cfg.Mode))
-	os.Exit(run(&cfg))
+	os.Exit(run())
 }
 
 // setupLogging installs the default logger on out at LOG_LEVEL.
@@ -49,25 +40,56 @@ func setupLogging(out io.Writer) {
 	}
 }
 
-// run is extracted from main so `defer stop()` runs — a deferred call in main
-// would be skipped by os.Exit.
-func run(cfg *config) int {
+// run catches the stop signal before the logger and the configuration, so the
+// process never ends by the signal's default action: an invalid configuration
+// still exits 2, and a stop after it reaches the mode's own stop handling. It
+// is extracted from main so `defer stop()` runs: os.Exit would skip a deferred
+// call in main.
+func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	setupLogging(os.Stderr)
+
+	cfg, err := parseConfig()
+	if err != nil {
+		slog.Error("invalid configuration", "error", err)
+		return 2
+	}
+
+	slog.SetDefault(slog.Default().With("mode", cfg.Mode))
 	if cfg.Mode == modeDecrypt {
-		identities, err := loadIdentities(ctx, cfg.KeyFile)
-		if err != nil {
-			slog.Error("failed to load identities", "error", err)
-			return 1
-		}
-		return runDecrypt(ctx, cfg, identities)
+		return runPass(ctx, &cfg)
 	}
 
 	// Server mode never loads the key: loading (and exiting on) it here would
 	// crash-loop the container under restart:unless-stopped and remove the
 	// exec target precisely when an operator needs it.
 	return runServer(ctx, markerPath)
+}
+
+// decryptStoppedMsg is the line of a decrypt pass that a stop ended.
+const decryptStoppedMsg = "decryption canceled before completing"
+
+// runPass loads the identities and runs one decrypt pass. A pass that a stop
+// ended, at any step, is judged here once: one WARN naming the stop's cause and
+// exit 1, so the deploy stops, and no failure line for the step the stop cut
+// short. A fault in the same instant as the stop is reported by the next pass,
+// if it is still there.
+func runPass(ctx context.Context, cfg *config) int {
+	identities, err := loadIdentities(ctx, cfg.KeyFile)
+	code := 1
+	if err == nil {
+		code = runDecrypt(ctx, cfg, identities)
+	}
+	if code != 0 && ctx.Err() != nil {
+		slog.Warn(decryptStoppedMsg, "cause", context.Cause(ctx))
+		return 1
+	}
+	if err != nil {
+		slog.Error("failed to load identities", "error", err)
+	}
+	return code
 }
 
 // runServer idles as PID 1 with a healthy marker at marker, waiting for
@@ -108,6 +130,10 @@ func runDecrypt(ctx context.Context, cfg *config, identities []age.Identity) int
 
 	var totalResult decryptResult
 	for i, root := range roots {
+		// A stop leaves the targets after it untouched.
+		if ctx.Err() != nil {
+			break
+		}
 		name := repoRootName
 		if len(cfg.Targets) != 0 {
 			name = targetPosition(i)
@@ -125,9 +151,8 @@ func runDecrypt(ctx context.Context, cfg *config, identities []age.Identity) int
 	// A SIGINT/SIGTERM during the pass must block the deploy: the walk path
 	// surfaces cancellation as a decryptAll error (handled above); this catches
 	// cancellation on the single-file path, where decryptFile reports the
-	// interrupted file as skipped rather than erroring.
+	// interrupted file as skipped rather than erroring. runPass logs the stop.
 	if ctx.Err() != nil {
-		slog.Error("decryption canceled before completing", "error", ctx.Err())
 		return 1
 	}
 
@@ -166,12 +191,17 @@ func pathCause(err error) error {
 
 var errIOFailure = errors.New("I/O failure")
 
+// errRepoRootNotFolder refuses a REPO_ROOT that is not a folder.
+var errRepoRootNotFolder = errors.New("REPO_ROOT must name a folder; name a file to decrypt as a path argument")
+
 // decryptRoot processes one decrypt target: a directory is walked by
 // decryptAll, a file must be a regular .enc ciphertext source (a malformed or
 // nonregular target is fatal), and --ext applies the same post-strip
 // output-name filter a tree walk uses.
 func decryptRoot(ctx context.Context, root string, name targetName, identities []age.Identity, extensions []string) (decryptResult, error) {
-	info, err := os.Lstat(root)
+	// Clean drops a trailing separator, which would make Lstat follow a link at
+	// the name.
+	info, err := os.Lstat(filepath.Clean(root))
 	if err != nil {
 		cause := pathCause(err)
 		slog.Error("target not accessible", "target", name, "error", cause)
@@ -179,6 +209,12 @@ func decryptRoot(ctx context.Context, root string, name targetName, identities [
 	}
 	if info.IsDir() {
 		return decryptAll(ctx, root, name, identities, extensions)
+	}
+	// REPO_ROOT names the folder a pass searches: a file is decrypted by naming
+	// it as a path.
+	if name == repoRootName {
+		slog.Error("invalid target", "target", name, "error", errRepoRootNotFolder)
+		return decryptResult{}, errRepoRootNotFolder
 	}
 	if !info.Mode().IsRegular() {
 		targetErr := fmt.Errorf("target must be a directory or a regular %s ciphertext source (mode %s)", encSuffix, info.Mode())
@@ -201,7 +237,7 @@ func decryptRoot(ctx context.Context, root string, name targetName, identities [
 	case fileFailed:
 		result.Failed++
 	case fileSkipped:
-		// Only reachable when the context was canceled before processing; the
+		// Only reachable when a stop ended the file's read or write; the
 		// caller's post-loop cancellation check turns this into a non-zero exit.
 		result.Skipped++
 	}

@@ -28,7 +28,7 @@ func decryptProcessStreams(ctx context.Context, in io.ReadCloser, out io.WriteCl
 	case code := <-result:
 		return code
 	case <-ctx.Done():
-		slog.Error("decrypt-stdin canceled before completing", "error", ctx.Err())
+		// runPass logs the stop.
 		return 1
 	}
 }
@@ -52,26 +52,19 @@ func interruptStreamsOnCancel(ctx context.Context, streams ...io.Closer) func() 
 	}
 }
 
-func stdinCanceled(ctx context.Context) bool {
-	if err := ctx.Err(); err != nil {
-		slog.Error("decrypt-stdin canceled before completing", "error", err)
-		return true
-	}
-	return false
-}
-
 // decryptStream reads age-encrypted ciphertext from in, decrypts it using the
 // provided identities, and writes the plaintext to out. Diagnostics are
-// emitted via slog. Returns 0 on success, 1 on any failure or cancellation. It
+// emitted via slog. Returns 0 on success, 1 on any failure or cancellation; a
+// cancellation logs nothing, since runPass logs the stop. It
 // is extracted from runDecryptStdin so the pipe path can be unit- and
 // fuzz-tested without touching process globals, and enforces the same shared
 // caps as the file path (maxEncryptedSize on input, maxDecryptedSize on output).
 func decryptStream(ctx context.Context, in io.Reader, out io.Writer, identities []age.Identity) int {
-	if stdinCanceled(ctx) {
+	if ctx.Err() != nil {
 		return 1
 	}
 	data, err := io.ReadAll(io.LimitReader(in, maxEncryptedSize+1))
-	if stdinCanceled(ctx) {
+	if ctx.Err() != nil {
 		return 1
 	}
 	if err != nil {
@@ -100,7 +93,7 @@ func decryptStream(ctx context.Context, in io.Reader, out io.Writer, identities 
 
 	cleartext, err := io.ReadAll(io.LimitReader(r, maxDecryptedSize+1))
 	defer clear(cleartext)
-	if stdinCanceled(ctx) {
+	if ctx.Err() != nil {
 		return 1
 	}
 	if err != nil {
@@ -113,7 +106,7 @@ func decryptStream(ctx context.Context, in io.Reader, out io.Writer, identities 
 	}
 
 	n, err := out.Write(cleartext)
-	if stdinCanceled(ctx) {
+	if ctx.Err() != nil {
 		return 1
 	}
 	if err != nil {

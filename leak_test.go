@@ -66,8 +66,8 @@ func TestRun_unloadable_identity_path_names_setting_not_value(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			logs := captureLogText(t)
-			if code := run(&config{Mode: modeDecrypt, KeyFile: keyFile}); code != 1 {
-				t.Errorf("run(IDENTITY_PATH %s) = %d, want 1", name, code)
+			if code := runPass(t.Context(), &config{Mode: modeDecrypt, KeyFile: keyFile}); code != 1 {
+				t.Errorf("runPass(IDENTITY_PATH %s) = %d, want 1", name, code)
 			}
 			assertNamesSettingNotCanary(t, "log", logs.String(), "IDENTITY_PATH")
 		})
@@ -107,7 +107,7 @@ func TestRunDecrypt_rejected_target_names_position_not_value(t *testing.T) {
 		{"missing REPO_ROOT", t.Context(), config{RepoRoot: missing, Extensions: []string{".env"}}, "REPO_ROOT"},
 		{"symlink target", t.Context(), config{Targets: []string{link}}, "target 1"},
 		{"non-.enc file target", t.Context(), config{Targets: []string{plainFile}}, "target 1"},
-		{"canceled tree walk", canceled, config{Targets: []string{treeDir}}, "target 1"},
+		{"canceled tree walk", canceled, config{Targets: []string{treeDir}}, ""}, // runPass logs the stop, with no target
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

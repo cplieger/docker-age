@@ -41,7 +41,7 @@ You can name several paths in one command. Arguments after `--` are read as path
 - A value that ends in `.enc`, contains `/` or `\`, or starts or ends with a space is refused. Each of these would otherwise match nothing.
 - The filter also applies to a file you name. `decrypt --ext .env config.yaml.enc` skips that file, because it would write `config.yaml`.
 - `--ext` cannot be used with `decrypt -`, because standard input has no file name to filter.
-- With `--ext`, files that already carry the plain name are checked too. A plain file there is the normal result of an earlier pass, or a setting you committed unencrypted, and it is skipped. Encrypted text, a link or any other special file at that name fails the pass.
+- With `--ext`, files that already carry the plain name are checked too. A plain file there is the normal result of an earlier pass, or a setting you committed unencrypted, and it is skipped. Encrypted text there fails the pass while no regular `<name>.enc` file sits beside it. With one, that file's own result decides. A link or any other special file at that name fails the pass.
 - Without `--ext`, only `.enc` files are read and every other file is left alone. An encrypted archive you keep under its own name never fails a pass.
 
 ## Running once

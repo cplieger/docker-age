@@ -66,8 +66,9 @@ func detectAgeFormat(b []byte) ageFormat {
 // readHeader reads up to the longest recognized age header from the start of
 // r, without moving a file's read offset. A short file is no error: it returns
 // the bytes there are, and detectAgeFormat classifies them. A failed read
-// returns only its cause, since a file's read error names the file's whole
-// path.
+// returns pathCause's reduction: a path error's cause without its path, since a
+// file's read error names the file's whole path, and the fixed I/O failure for
+// any other error.
 func readHeader(r io.ReaderAt) ([]byte, error) {
 	header := make([]byte, len(armoredHeader))
 	n, err := io.ReadFull(io.NewSectionReader(r, 0, int64(len(header))), header)
@@ -114,7 +115,7 @@ type decryptResult struct {
 type fileStatus int
 
 const (
-	fileSkipped   fileStatus = iota // not processed (context canceled)
+	fileSkipped   fileStatus = iota // not published: a stop ended its read or write
 	fileDecrypted                   // plaintext sibling successfully written
 	fileFailed                      // source could not be decrypted to its sibling
 )
@@ -142,10 +143,6 @@ func openTreeFile(rootDir *os.Root, rel string) (*os.File, error) {
 
 // decryptFile decrypts one ciphertext source to its sibling plaintext path.
 func decryptFile(ctx context.Context, rootDir *os.Root, rel string, identities []age.Identity) fileStatus {
-	if ctx.Err() != nil {
-		slog.Debug("skipping file due to context cancellation", "file", rel, "error", ctx.Err())
-		return fileSkipped
-	}
 	outRel, err := outputRelFor(rel)
 	if err != nil {
 		slog.Warn("invalid source name", "file", rel, "error", err)
@@ -172,6 +169,9 @@ func decryptFile(ctx context.Context, rootDir *os.Root, rel string, identities [
 	}
 
 	data, err := filesafe.ReadBoundedFile(ctx, f, maxEncryptedSize)
+	if stoppedBy(ctx, err) {
+		return fileSkipped
+	}
 	if tooLarge, ok := errors.AsType[*filesafe.FileTooLargeError](err); ok {
 		slog.Warn("file exceeds max encrypted-input size, treating as failure", "file", rel, "size", tooLarge.Size, "limit", maxEncryptedSize)
 		return fileFailed
@@ -230,10 +230,9 @@ func sniffAgeFormat(rootDir *os.Root, rel string) (ageFormat, error) {
 func writeDecryptedSibling(ctx context.Context, rootDir *os.Root, rel, outRel string, cleartext []byte) fileStatus {
 	_, err := filesafe.WriteFileInRoot(ctx, rootDir, outRel, cleartext, filesafe.WithMode(0o600),
 		filesafe.WithLogger(slog.Default().With("file", rel, "output", outRel)))
-	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+	if stoppedBy(ctx, err) {
 		// filesafe refuses a done ctx only before the rename, so nothing was
 		// published; runDecrypt's post-loop ctx guard fails the pass.
-		slog.Debug("canceled before publishing output", "file", rel, "output", outRel, "error", ctx.Err())
 		return fileSkipped
 	}
 	if err != nil {
@@ -242,6 +241,13 @@ func writeDecryptedSibling(ctx context.Context, rootDir *os.Root, rel, outRel st
 	}
 	slog.Info("decrypted", "file", rel, "output", outRel)
 	return fileDecrypted
+}
+
+// stoppedBy reports whether err is ctx's stop ending a step early. runPass
+// logs the stop once, so the step logs no failure of its own.
+func stoppedBy(ctx context.Context, err error) bool {
+	ctxErr := ctx.Err()
+	return ctxErr != nil && errors.Is(err, ctxErr)
 }
 
 // matchesAnyExt reports whether name ends in one of the given extensions. An
@@ -392,8 +398,9 @@ func decryptAll(ctx context.Context, root string, name targetName, identities []
 	if w.rootWalkErr != nil {
 		return w.result, w.rootWalkErr
 	}
+	// The walk ends early only on a stop: visit returns no error of its own.
+	// runPass logs the stop.
 	if w.canceled || walkErr != nil {
-		slog.Error("decryption canceled before completing the tree", "target", name, "error", ctx.Err())
 		return w.result, fmt.Errorf("decryption canceled: %w", ctx.Err())
 	}
 	sweepStaleTemps(ctx, rootDir)
@@ -401,16 +408,19 @@ func decryptAll(ctx context.Context, root string, name targetName, identities []
 }
 
 // sweepStaleTemps removes the temps an interrupted pass left anywhere in the
-// tree. A sweep failure is logged and never changes the pass's verdict.
+// tree. A sweep failure is logged and never changes the pass's verdict; a stop
+// that ends the sweep is runPass's to log.
 func sweepStaleTemps(ctx context.Context, rootDir *os.Root) {
 	swept, err := filesafe.CleanupStaleTempsInRoot(ctx, rootDir, staleTempAge, filesafe.WithRecursive(true))
-	if err != nil {
+	if err != nil && !stoppedBy(ctx, err) {
 		slog.Warn("orphan tmp sweep failed", "error", err)
 	}
 	if swept.Failed > 0 {
 		slog.Warn("orphan tmp files could not be removed", "failed", swept.Failed)
 	}
-	slog.Debug("orphan tmp sweep complete", "removed", swept.Removed)
+	if err == nil {
+		slog.Debug("orphan tmp sweep complete", "removed", swept.Removed)
+	}
 }
 
 // recordWalkError logs and accounts for an error reported by the tree walk.
