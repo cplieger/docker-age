@@ -11,13 +11,10 @@ import (
 	"github.com/cplieger/go/slogx/capture"
 )
 
-// TestDecryptRoot_checks_and_opens_the_tree_one_spelling_names pins one
-// spelling for the check and the open: base/link points into another tree, so
-// the kernel resolves base/link/.. to that tree's parent while Clean reads it
-// as base, and each tree holds its own app.env.enc. The searched-folder case is
-// the regression (the old code checked the cleaned spelling and opened the raw
-// one); the named-file case covers the same path rule, which filepath.Dir
-// already cleaned.
+// TestDecryptRoot_checks_and_opens_the_tree_one_spelling_names: base/link
+// points into another tree, so the kernel resolves base/link/.. to that tree's
+// parent while Clean reads it as base; each tree holds its own app.env.enc so a
+// pass on the wrong tree shows.
 func TestDecryptRoot_checks_and_opens_the_tree_one_spelling_names(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -152,9 +149,6 @@ func TestDecryptRoot_refuses_a_folder_replaced_after_its_check(t *testing.T) {
 	}
 }
 
-// TestDecryptRoot_a_file_named_with_a_trailing_separator_is_refused pins that
-// the .enc rule reads the spelling as given: `app.env.enc/` names a folder, so
-// Clean cannot turn it into a file to decrypt.
 func TestDecryptRoot_a_file_named_with_a_trailing_separator_is_refused(t *testing.T) {
 	t.Parallel()
 	identity := newX25519Identity(t)
@@ -170,25 +164,25 @@ func TestDecryptRoot_a_file_named_with_a_trailing_separator_is_refused(t *testin
 	}
 }
 
-// TestOpenFolder_a_folder_it_cannot_search_is_no_swap pins that a failed stat
-// of the opened folder keeps its own cause: a folder readable without search
-// permission opens, then fails root.Stat with permission denied.
-func TestOpenFolder_a_folder_it_cannot_search_is_no_swap(t *testing.T) {
-	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("root searches any folder")
+// Not parallel: it swaps openRoot.
+func TestOpenFolder_a_failed_stat_of_the_opened_folder_keeps_its_cause(t *testing.T) {
+	t.Cleanup(func() { openRoot = os.OpenRoot })
+	openRoot = func(name string) (*os.Root, error) {
+		root, err := os.OpenRoot(name)
+		if err == nil {
+			err = root.Close()
+		}
+		return root, err
 	}
-	dir := filepath.Join(t.TempDir(), "repo")
-	if err := os.Mkdir(dir, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	root, err := openFolder(dir)
+	root, err := openFolder(t.TempDir())
 	if err == nil {
 		_ = root.Close()
-		t.Fatal("openFolder(a folder without search permission) succeeded")
+		t.Fatal("openFolder(a root that cannot be read) succeeded")
 	}
-	if !errors.Is(err, fs.ErrPermission) || errors.Is(err, errFolderChanged) {
-		t.Errorf("openFolder error = %v, want permission denied, not errFolderChanged", err)
+	if !errors.Is(err, fs.ErrClosed) || errors.Is(err, errFolderChanged) {
+		t.Errorf("openFolder error = %v, want the stat's own cause, not errFolderChanged", err)
+	}
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
+		t.Errorf("openFolder error %v keeps a path", err)
 	}
 }

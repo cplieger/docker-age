@@ -276,14 +276,20 @@ func TestParseConfig_rejects_stdin_combinations(t *testing.T) {
 	}
 }
 
-// TestValidateDecryptSelection_refuses_an_empty_path pins that an empty path
-// argument (an unset variable in a deploy script) fails the configuration, by
-// its position, before any pass: filepath.Clean would read it as the working
-// directory.
-func TestValidateDecryptSelection_refuses_an_empty_path(t *testing.T) {
-	t.Parallel()
-	err := validateDecryptSelection(nil, []string{"app.env.enc", ""})
-	if err == nil || err.Error() != "target 2 is an empty path" {
-		t.Fatalf("validateDecryptSelection(an empty second target) = %v, want target 2 is an empty path", err)
+// TestParseConfig_refuses_an_empty_path: an unset variable in a deploy script
+// is an empty argument, which filepath.Clean would read as the working
+// directory. Not parallel: it sets os.Args and the environment.
+func TestParseConfig_refuses_an_empty_path(t *testing.T) {
+	t.Setenv("IDENTITY_PATH", "/tmp/fake.key")
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+	for _, args := range [][]string{
+		{"age", "decrypt", "app.env.enc", ""},
+		{"age", "decrypt", "--", "app.env.enc", ""},
+	} {
+		os.Args = args
+		if _, err := parseConfig(); err == nil || err.Error() != "target 2 is an empty path" {
+			t.Errorf("parseConfig(%q) = err %v, want target 2 is an empty path", args, err)
+		}
 	}
 }

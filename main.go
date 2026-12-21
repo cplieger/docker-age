@@ -199,10 +199,9 @@ var errRepoRootNotFolder = errors.New("REPO_ROOT must name a folder; name a file
 // nonregular target is fatal), and --ext applies the same post-strip
 // output-name filter a tree walk uses.
 func decryptRoot(ctx context.Context, root string, name targetName, identities []age.Identity, extensions []string) (decryptResult, error) {
-	// Every check and open below uses this one spelling. Clean removes `link/..`
-	// lexically, where the kernel resolves it through the link, and a trailing
-	// separator, which makes Lstat follow a link at the name. The .enc rule reads
-	// the spelling as given, so `app.env.enc/` names no file.
+	// The filesystem calls below share one cleaned spelling, so the folder the
+	// Lstat judges is the one os.OpenRoot opens. The .enc rule reads the
+	// spelling as given, so `app.env.enc/` names no file.
 	given := root
 	root = filepath.Clean(root)
 	info, err := os.Lstat(root)

@@ -377,7 +377,7 @@ func (w *treeWalk) checkStray(rel string) {
 }
 
 var (
-	errFolderLinked  = errors.New("the folder is a symbolic link or not a folder")
+	errFolderLinked  = errors.New("the folder is a symbolic link or not a folder: name the real folder")
 	errFolderChanged = errors.New("the folder changed while it was checked")
 )
 
@@ -390,7 +390,7 @@ var openRoot = os.OpenRoot
 // since os.OpenRoot would block on a named pipe. os.OpenRoot resolves dir again,
 // so the opened folder's identity is compared with the Lstat's: a different
 // folder put at the name in between is refused, though a link to the same
-// folder passes and a pipe put there blocks the open.
+// folder passes and a pipe put there can block the open.
 func openFolder(dir string) (*os.Root, error) {
 	info, err := os.Lstat(dir)
 	switch {

@@ -13,7 +13,7 @@ docker-age fails closed. Each of these fails the pass with a non-zero exit, so t
 - A source path that is replaced by a different file while docker-age opens it.
 - An identity file that is a link. `IDENTITY_PATH` must name the key file itself.
 - A `REPO_ROOT` that is not a folder, a link included. A file is decrypted by naming it as a path.
-- A file named as a path, and selected, whose own folder is a link. Name it through its real folder. A link earlier in the path is followed.
+- A file named as a path, and selected, whose own folder is a link. Name it through its real folder. docker-age cleans each path first, so `a/../b` is read as `b`, and a link among the folders that remain earlier in the path is followed.
 - A searched folder, or a named file's folder, that is replaced by a different folder while docker-age opens it.
 - An empty path argument.
 

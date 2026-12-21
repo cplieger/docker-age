@@ -170,9 +170,6 @@ func TestLoadIdentity_a_stop_wins_over_the_key_read(t *testing.T) {
 	}
 }
 
-// TestDecrypt_a_folder_others_can_reach_is_not_reported pins the export
-// shape: who can open a searched folder or a named file's folder is the
-// operator's sharing choice, so no record reports a folder's reach.
 // Not parallel: capture.Default swaps the global slog default.
 func TestDecrypt_a_folder_others_can_reach_is_not_reported(t *testing.T) {
 	for _, tc := range []struct {
