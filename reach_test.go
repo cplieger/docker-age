@@ -170,31 +170,25 @@ func TestLoadIdentity_a_stop_wins_over_the_key_read(t *testing.T) {
 	}
 }
 
-// TestDecrypt_warns_once_on_a_target_folder_others_can_reach pins the write
-// root's reach warning for a searched folder and for a named file's folder: one
-// target.folder.reach_wide per target, naming it and the reach, never its path,
-// however many files it decrypts; an owner-only folder logs none.
+// TestDecrypt_a_folder_others_can_reach_is_not_reported pins the export
+// shape: who can open a searched folder or a named file's folder is the
+// operator's sharing choice, so a pass into one others can reach decrypts every
+// file and logs no warning about the folder.
 // Not parallel: capture.Default swaps the global slog default.
-func TestDecrypt_warns_once_on_a_target_folder_others_can_reach(t *testing.T) {
+func TestDecrypt_a_folder_others_can_reach_is_not_reported(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		target targetName
 		file   bool
-		mode   os.FileMode
-		warns  bool
 	}{
-		{"a searched folder", repoRootName, false, 0o755, true},
-		{"a named file's folder", targetPosition(0), true, 0o755, true},
-		{"an owner-only searched folder", repoRootName, false, 0o700, false},
+		{"a searched folder", repoRootName, false},
+		{"a named file's folder", targetPosition(0), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := newX25519Identity(t)
 			root := t.TempDir()
-			if err := os.Chmod(root, tc.mode); err != nil {
+			if err := os.Chmod(root, 0o755); err != nil {
 				t.Fatal(err)
-			}
-			if !tc.warns {
-				requireOwnerOnly(t, root)
 			}
 			source := writeReachSource(t, root, "app.env.enc", identity)
 			writeReachSource(t, root, "db.env.enc", identity)
@@ -206,54 +200,17 @@ func TestDecrypt_warns_once_on_a_target_folder_others_can_reach(t *testing.T) {
 			}
 			result, err := decryptRoot(t.Context(), target, tc.target, []age.Identity{identity}, nil)
 			if err != nil || result.Decrypted != wantDecrypted {
-				t.Fatalf("decryptRoot = %+v, %v; want %d decrypted: a reach warns, never refuses", result, err, wantDecrypted)
+				t.Fatalf("decryptRoot = %+v, %v; want %d decrypted", result, err, wantDecrypted)
 			}
-			want := 0
-			if tc.warns {
-				want = 1
-			}
-			if n := rec.CountLevel(slog.LevelWarn, "target.folder.reach_wide"); n != want {
-				t.Fatalf("logged %d target.folder.reach_wide warnings, want %d (logs %v)", n, want, rec.Messages())
-			}
-			if tc.warns {
-				if !rec.HasAttr("target.folder.reach_wide", "target", string(tc.target)) {
-					t.Errorf("the target.folder.reach_wide warning does not name %s (logs %v)", tc.target, rec.Messages())
+			// The file-level line stays: a filesystem whose folders pass access on
+			// to new files (an inherited ACL) widens the plaintext itself.
+			for _, r := range rec.Records() {
+				if r.Level >= slog.LevelWarn && r.Message != "filesafe: private file is not shown owner-only" {
+					t.Errorf("logged %s %q for a folder others can reach, want no folder warning", r.Level, r.Message)
 				}
-				assertReach(t, rec, "target.folder.reach_wide", "directory")
 			}
-			assertNoPath(t, rec, root)
 		})
 	}
-}
-
-// TestRunDecrypt_two_named_files_in_one_folder_warn_once_each pins the wording
-// "once for each target": two named files in one folder others can reach log
-// one target.folder.reach_wide each, by their positions.
-// Not parallel: capture.Default swaps the global slog default.
-func TestRunDecrypt_two_named_files_in_one_folder_warn_once_each(t *testing.T) {
-	identity := newX25519Identity(t)
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cfg := &config{Mode: modeDecrypt, Targets: []string{
-		writeReachSource(t, dir, "app.env.enc", identity),
-		writeReachSource(t, dir, "db.env.enc", identity),
-	}}
-	rec := capture.Default(t)
-
-	if code := runDecrypt(t.Context(), cfg, []age.Identity{identity}); code != 0 {
-		t.Fatalf("runDecrypt = %d, want 0 (logs %v)", code, rec.Messages())
-	}
-	if n := rec.CountLevel(slog.LevelWarn, "target.folder.reach_wide"); n != 2 {
-		t.Fatalf("logged %d target.folder.reach_wide warnings, want 2 (logs %v)", n, rec.Messages())
-	}
-	for _, name := range []string{"target 1", "target 2"} {
-		if !rec.HasAttr("target.folder.reach_wide", "target", name) {
-			t.Errorf("no target.folder.reach_wide warning names %s (logs %v)", name, rec.Messages())
-		}
-	}
-	assertNoPath(t, rec, dir)
 }
 
 // TestRunDecrypt_empty_pass_names_no_path drives the empty-pass warning through
@@ -301,17 +258,11 @@ func TestRunDecrypt_empty_pass_names_no_path(t *testing.T) {
 	}
 }
 
-// TestReach_a_closed_handle_is_unproven pins both fallbacks for a reach that
-// cannot be read, on any filesystem: a closed file reads as unproven, and a
-// closed root logs its target's warning as unproven, naming the target and
-// never the path.
-// Not parallel: capture.Default swaps the global slog default.
+// TestReach_a_closed_handle_is_unproven pins the fallback for a reach that
+// cannot be read, on any filesystem: a closed file reads as unproven.
 func TestReach_a_closed_handle_is_unproven(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), leakCanary)
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Open(dir)
+	t.Parallel()
+	f, err := os.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,24 +270,6 @@ func TestReach_a_closed_handle_is_unproven(t *testing.T) {
 	if reach := reachOrUnproven(f); reach == nil || reach.Kind != filesafe.ReachUnproven {
 		t.Errorf("reachOrUnproven(a closed file) = %v, want an unproven reach", reach)
 	}
-
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = root.Close()
-	rec := capture.Default(t)
-	warnTargetReach(root, targetPosition(0))
-	if n := rec.CountLevel(slog.LevelWarn, targetReachMsg); n != 1 {
-		t.Fatalf("logged %d %s warnings for a closed root, want 1 (logs %v)", n, targetReachMsg, rec.Messages())
-	}
-	if !rec.HasAttr(targetReachMsg, "target", "target 1") {
-		t.Errorf("the warning does not name target 1 (logs %v)", rec.Messages())
-	}
-	if got, _ := rec.AttrValue(targetReachMsg, "reach"); got != (&filesafe.Reach{Kind: filesafe.ReachUnproven}).String() {
-		t.Errorf("the warning's reach = %q, want the unproven reach", got)
-	}
-	assertNoPath(t, rec, leakCanary)
 }
 
 // writeReachSource writes name, encrypted to identity, into dir and returns its
