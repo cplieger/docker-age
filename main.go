@@ -199,9 +199,12 @@ var errRepoRootNotFolder = errors.New("REPO_ROOT must name a folder; name a file
 // nonregular target is fatal), and --ext applies the same post-strip
 // output-name filter a tree walk uses.
 func decryptRoot(ctx context.Context, root string, name targetName, identities []age.Identity, extensions []string) (decryptResult, error) {
-	// Clean drops a trailing separator, which would make Lstat follow a link at
-	// the name.
-	info, err := os.Lstat(filepath.Clean(root))
+	// The filesystem calls below share one cleaned spelling, so the folder the
+	// Lstat judges is the one os.OpenRoot opens. The .enc rule reads the
+	// spelling as given, so `app.env.enc/` names no file.
+	given := root
+	root = filepath.Clean(root)
+	info, err := os.Lstat(root)
 	if err != nil {
 		cause := pathCause(err)
 		slog.Error("target not accessible", "target", name, "error", cause)
@@ -221,7 +224,7 @@ func decryptRoot(ctx context.Context, root string, name targetName, identities [
 		slog.Error("invalid target", "target", name, "mode", info.Mode(), "error", targetErr)
 		return decryptResult{}, targetErr
 	}
-	out, err := outputRelFor(root)
+	out, err := outputRelFor(given)
 	if err != nil {
 		slog.Error("invalid file target", "target", name, "error", err)
 		return decryptResult{}, err
@@ -246,14 +249,12 @@ func decryptRoot(ctx context.Context, root string, name targetName, identities [
 
 // decryptSingleFile decrypts one explicitly-named .enc source to its sibling.
 func decryptSingleFile(ctx context.Context, path string, name targetName, identities []age.Identity) fileStatus {
-	dir := filepath.Dir(path)
-	rootDir, err := os.OpenRoot(dir)
+	rootDir, err := openFolder(filepath.Dir(path))
 	if err != nil {
-		slog.Error("cannot open parent dir", "target", name, "error", pathCause(err))
+		slog.Error("cannot open parent dir", "target", name, "error", err)
 		return fileFailed
 	}
 	defer func() { _ = rootDir.Close() }()
-	warnTargetReach(rootDir, name)
 	return decryptFile(ctx, rootDir, filepath.Base(path), identities)
 }
 

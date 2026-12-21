@@ -376,15 +376,54 @@ func (w *treeWalk) checkStray(rel string) {
 	w.result.Skipped++
 }
 
-func decryptAll(ctx context.Context, root string, name targetName, identities []age.Identity, extensions []string) (decryptResult, error) {
-	rootDir, err := os.OpenRoot(root)
+var (
+	errFolderLinked  = errors.New("the folder is a symbolic link or not a folder: name the real folder")
+	errFolderChanged = errors.New("the folder changed while it was checked")
+)
+
+// openRoot is os.OpenRoot, indirected so a test can replace the folder between
+// the Lstat and the open.
+var openRoot = os.OpenRoot
+
+// openFolder opens dir as a confined root. Its Lstat refuses a link or anything
+// but a folder at dir's own name (ancestors resolve as usual) before any open,
+// since os.OpenRoot would block on a named pipe. os.OpenRoot resolves dir again,
+// so the opened folder's identity is compared with the Lstat's: a different
+// folder put at the name in between is refused, though a link to the same
+// folder passes and a pipe put there can block the open.
+func openFolder(dir string) (*os.Root, error) {
+	info, err := os.Lstat(dir)
+	switch {
+	case err != nil:
+		return nil, pathCause(err)
+	case !info.IsDir():
+		return nil, errFolderLinked
+	}
+	root, err := openRoot(dir)
 	if err != nil {
-		cause := pathCause(err)
-		slog.Error("cannot open repo root", "target", name, "error", cause)
-		return decryptResult{}, fmt.Errorf("open %s: %w", name, cause)
+		return nil, pathCause(err)
+	}
+	opened, err := root.Stat(".")
+	switch {
+	case err != nil:
+		err = pathCause(err)
+	case !os.SameFile(opened, info):
+		err = errFolderChanged
+	}
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+func decryptAll(ctx context.Context, root string, name targetName, identities []age.Identity, extensions []string) (decryptResult, error) {
+	rootDir, err := openFolder(root)
+	if err != nil {
+		slog.Error("cannot open repo root", "target", name, "error", err)
+		return decryptResult{}, fmt.Errorf("open %s: %w", name, err)
 	}
 	defer func() { _ = rootDir.Close() }()
-	warnTargetReach(rootDir, name)
 
 	w := &treeWalk{
 		ctx:        ctx,

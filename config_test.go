@@ -275,3 +275,21 @@ func TestParseConfig_rejects_stdin_combinations(t *testing.T) {
 		})
 	}
 }
+
+// TestParseConfig_refuses_an_empty_path: an unset variable in a deploy script
+// is an empty argument, which filepath.Clean would read as the working
+// directory. Not parallel: it sets os.Args and the environment.
+func TestParseConfig_refuses_an_empty_path(t *testing.T) {
+	t.Setenv("IDENTITY_PATH", "/tmp/fake.key")
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+	for _, args := range [][]string{
+		{"age", "decrypt", "app.env.enc", ""},
+		{"age", "decrypt", "--", "app.env.enc", ""},
+	} {
+		os.Args = args
+		if _, err := parseConfig(); err == nil || err.Error() != "target 2 is an empty path" {
+			t.Errorf("parseConfig(%q) = err %v, want target 2 is an empty path", args, err)
+		}
+	}
+}
