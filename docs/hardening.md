@@ -25,7 +25,7 @@ docker-age expects a stable checkout while a pass runs. It handles several of it
 
 Who can open the folders you decrypt into is yours to decide, and docker-age does not report it.
 
-Who else can reach your key file and the decrypted files is yours to decide too, so docker-age warns and goes on. A pass logs `identity.reach_wide` when users or groups besides the key file's owner can reach it, or when that reach cannot be shown. Keep the key at mode 0600, in a folder only its owner can enter.
+Who else can reach your key file and the decrypted files is yours to decide too, so docker-age warns and goes on. A pass logs `identity.reach_wide`, with the commands that fix it, when everybody can reach the key file, or when that reach cannot be shown. A group you give access logs nothing. Keep the key at mode 0600, in a folder only its owner can enter.
 
 Each decrypted file is written asking for mode 0600. When the check on the new file shows that others can reach it, or cannot show who can, the write logs `filesafe: private file is not shown owner-only` with the `file` and `output`. Each line's `reach` names who can reach it, or says the reach could not be shown.
 

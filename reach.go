@@ -6,10 +6,9 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// identityReachMsg warns of a key file that users or groups besides its owner
-// can reach, or whose reach cannot be shown. Who can reach it is the operator's
-// call, set by its mode or its access-control list, so it is a warning and never
-// fails the pass.
+// identityReachMsg warns of a key file that everybody can reach, or whose reach
+// cannot be shown. A user or group its mode or access-control list admits is the
+// operator's choice and logs nothing, and no reach fails the pass.
 const identityReachMsg = "identity.reach_wide"
 
 // reachOrUnproven is who besides its owner can reach the file f is open on, nil
