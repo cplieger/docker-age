@@ -101,23 +101,24 @@ func assertReach(t *testing.T, rec *capture.Recorder, msg capture.Message, kind 
 	}
 }
 
-// TestLoadIdentity_warns_on_a_key_others_can_read pins the key's reach warning: a
-// key file other users can read logs one identity.reach_wide naming the setting
-// and the reach, never the path, and the identities still load; an owner-only key
-// logs none. Not parallel: capture.Default swaps the global slog default.
-func TestLoadIdentity_warns_on_a_key_others_can_read(t *testing.T) {
+// TestLoadIdentity_warns_on_a_key_everybody_can_read pins the key's reach warning:
+// a key file everybody can read logs one identity.reach_wide naming the setting
+// and the reach, never the path, and the identities still load; a key only its
+// owner or group can read logs none. Not parallel: capture.Default swaps the global slog default.
+func TestLoadIdentity_warns_on_a_key_everybody_can_read(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		mode  os.FileMode
 		warns bool
 	}{
-		{"a key others can read", 0o644, true},
+		{"a key everybody can read", 0o644, true},
+		{"a key its group can read", 0o640, false},
 		{"an owner-only key", 0o600, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := newX25519Identity(t)
 			keyPath := writeKey(t, t.TempDir(), identity, tc.mode)
-			if !tc.warns {
+			if tc.mode == 0o600 {
 				requireOwnerOnly(t, keyPath)
 			}
 			rec := capture.Default(t)

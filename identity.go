@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"strconv"
 
 	"filippo.io/age"
 	"github.com/cplieger/go/filesafe"
@@ -18,8 +20,8 @@ const maxKeyFileSize = 1 << 20
 // loadIdentities returns every identity in path for key rotation. The key file
 // is opened without following a link at its name (a link in a folder above it,
 // such as a Kubernetes secret's ..data, is followed), and its reach and contents
-// are read through that one handle; a reach beyond its owner is warned, never
-// refused.
+// are read through that one handle; a key everybody can reach is warned of,
+// never refused.
 func loadIdentities(ctx context.Context, path string) ([]age.Identity, error) {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
@@ -33,8 +35,10 @@ func loadIdentities(ctx context.Context, path string) ([]age.Identity, error) {
 		return nil, fmt.Errorf("read IDENTITY_PATH key file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	if reach := reachOrUnproven(f); reach != nil {
-		slog.Warn(identityReachMsg, "setting", "IDENTITY_PATH", "reach", reach.String())
+	if reach := reachOrUnproven(f); reach != nil &&
+		(reach.Kind == filesafe.ReachUnproven || reach.Principals&(filesafe.PrincipalEveryone|filesafe.PrincipalOtherBits) != 0) {
+		slog.Warn(identityReachMsg, "setting", "IDENTITY_PATH", "reach", reach.String(),
+			"fix", "run chown "+strconv.Itoa(os.Geteuid())+" and chmod 600 on the key file, or move it to a disk that keeps file modes")
 	}
 	data, err := filesafe.ReadBoundedFile(ctx, f, maxKeyFileSize)
 	if err != nil {
