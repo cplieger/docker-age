@@ -13,7 +13,7 @@ require (
 
 require (
 	filippo.io/hpke v0.4.0 // indirect
-	github.com/cplieger/go/core v1.0.0-dev.6 // indirect
+	github.com/cplieger/go/core v1.0.0-dev.9 // indirect
 	github.com/cplieger/go/masked v1.1.0-dev.5 // indirect
 	github.com/cplieger/go/pathinside v1.2.0-dev.4 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
