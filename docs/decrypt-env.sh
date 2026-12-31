@@ -16,23 +16,24 @@ die() {
 }
 
 command -v age >/dev/null || die "age is not installed"
+command -v flock >/dev/null || die "flock is not installed, it is part of util-linux"
 [ -r "$keys" ] || die "the identity file cannot be read"
 
 # One run at a time, so a run can remove what a killed one left behind.
 exec 9<"$keys"
-flock -w 300 9 || die "another run has not ended in 5 minutes"
-find "$root" -name .git -prune -o -type f -name '*.env.new.??????' -exec rm -f {} +
+flock 9 || die "the identity file cannot be locked"
+find -H "$root" -name .git -prune -o -type f -name '*.env.new.??????' -exec rm -f {} +
 
 new=''
 trap '[ -z "$new" ] || rm -f "$new"' EXIT
 trap 'exit 1' HUP INT TERM
 
-list=$(find "$root" -name .git -prune -o ! -type d -name '*.env.enc' -print) || die "the checkout cannot be read"
-[ -n "$list" ] || die "no .env.enc in the checkout"
 good=0 bad=0
+list=$(find -H "$root" -name .git -prune -o ! -type d -name '*.env.enc' -print) || bad=1
+[ -n "$list" ] || die "no .env.enc found in the checkout"
 while IFS= read -r file; do
   # The new file replaces the old one in one step, so no stack reads half of it.
-  if new=$(mktemp "${file%.enc}.new.XXXXXX") && age -d -i "$keys" -o "$new" "$file" && [ -s "$new" ] && mv -fT "$new" "${file%.enc}"; then
+  if new=$(mktemp "${file%.enc}.new.XXXXXX") && age -d -i "$keys" -o "$new" "$file" && mv -fT "$new" "${file%.enc}"; then
     good=$((good + 1))
   else
     bad=$((bad + 1))

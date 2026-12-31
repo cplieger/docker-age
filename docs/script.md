@@ -14,7 +14,7 @@ I tested the script on Debian with age 1.4.0. Your encrypted files stay as they 
    sudo chown "$(id -u)" /path/to/age-keys/keys.txt
    ```
 
-4. Run the script once as that user. If it says `Permission denied` for a folder, that user cannot write there, so give it the folder too.
+4. Run the script once as that user. If it says `Permission denied` for a folder with a `.env.enc`, give that folder to the user too. For any other folder, such as the data of a database, leave the folder as it is and run the script with `sudo`.
 
    ```sh
    ./decrypt-env.sh /path/to/repo /path/to/age-keys/keys.txt
@@ -31,7 +31,7 @@ Each `.env` then belongs to the user who runs the script, no longer to the conta
 
 - Only its owner can read a `.env`, and it is replaced whole. When a file does not decrypt, its old `.env` stays, the script goes on with the next one and ends with exit code 1.
 - It tries every identity in the identity file, as docker-age does.
-- A second run waits up to 5 minutes for the first one to end.
+- A second run waits for the first one to end.
 - It fails when it finds no `.env.enc`. docker-age only logged a warning.
 - It decrypts files whose name ends in `.env.enc` alone. For other names, change `.env` in the script.
 - It does not look for a `.env` that still holds encrypted text, which made docker-age fail.
