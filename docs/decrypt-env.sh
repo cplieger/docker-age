@@ -1,5 +1,6 @@
 #!/bin/sh
-# Decrypts every .env.enc in a checkout to the .env beside it, with the age command.
+# Decrypts every .env.enc in a checkout to the .env beside it, with the age command,
+# and every other file whose name ends in .env.enc, such as prod.env.enc.
 #
 #   decrypt-env.sh /path/to/repo /path/to/keys.txt
 #
@@ -17,16 +18,21 @@ die() {
 command -v age >/dev/null || die "age is not installed"
 [ -r "$keys" ] || die "the identity file cannot be read"
 
+# One run at a time, so a run can remove what a killed one left behind.
+exec 9<"$keys"
+flock -w 300 9 || die "another run has not ended in 5 minutes"
+find "$root" -name .git -prune -o -type f -name '*.env.new.??????' -exec rm -f {} +
+
 new=''
 trap '[ -z "$new" ] || rm -f "$new"' EXIT
 trap 'exit 1' HUP INT TERM
 
-list=$(find "$root" -name .git -prune -o -type f -name .env.enc -print) || die "the checkout cannot be read"
+list=$(find "$root" -name .git -prune -o ! -type d -name '*.env.enc' -print) || die "the checkout cannot be read"
 [ -n "$list" ] || die "no .env.enc in the checkout"
 good=0 bad=0
 while IFS= read -r file; do
   # The new file replaces the old one in one step, so no stack reads half of it.
-  if new=$(mktemp "${file%.enc}.new.XXXXXX") && age -d -i "$keys" -o "$new" "$file" && [ -s "$new" ] && mv -f "$new" "${file%.enc}"; then
+  if new=$(mktemp "${file%.enc}.new.XXXXXX") && age -d -i "$keys" -o "$new" "$file" && [ -s "$new" ] && mv -fT "$new" "${file%.enc}"; then
     good=$((good + 1))
   else
     bad=$((bad + 1))
