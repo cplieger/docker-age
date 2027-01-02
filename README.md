@@ -1,6 +1,8 @@
 # docker-age
 
 > **This repository is archived.** The `age` command and a short script on the server do this job, so it needs no container of its own. [Decrypt with a script](https://github.com/cplieger/docker-age/blob/dev/docs/script.md) has the script and shows how to put it into your deploy step. Consider [SOPS](https://github.com/getsops/sops) if you also want to edit your encrypted files. The images can still be pulled, but they get no more updates.
+>
+> This page describes version 5, which exists only as test versions. `latest` is version 4.3.5, and [its own page](https://github.com/cplieger/docker-age/blob/main/README.md) fits it.
 
 [![Image Size](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/cplieger/docker-age/badges/size.json)](https://github.com/cplieger/docker-age/pkgs/container/docker-age) [![Platforms](https://img.shields.io/badge/platforms-amd64%20%7C%20arm64-blue)](https://github.com/cplieger/docker-age/pkgs/container/docker-age) [![base: distroless static](https://img.shields.io/badge/base-distroless%2Fstatic-2496ED?logo=docker)](https://github.com/cplieger/docker-age/blob/main/Dockerfile) [![Mutation](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/cplieger/docker-age/badges/mutation.json)](https://github.com/cplieger/docker-age/issues?q=label%3Agremlins-tracker) [![SBOM](https://img.shields.io/badge/SBOM-SPDX-1D4ED8)](https://github.com/cplieger/docker-age/releases)
 
